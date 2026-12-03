@@ -33,6 +33,12 @@ This document serves as the master technical specification for DriveSearch. It i
   - [17. Numerical Query Walkthrough](#17-numerical-query-walkthrough)
   - [18. Computational Complexity & Empirical Benchmarks](#18-computational-complexity--empirical-benchmarks)
   - [19. Summary of Algorithmic Invariants](#19-summary-of-algorithmic-invariants)
+  - [20. Production Server Deployment: In-Memory RAM Caching & NVIDIA A400 GPU](#20-production-server-deployment-in-memory-ram-caching--nvidia-a400-gpu)
+    - [20.1 Hardware Profile & Capacity Sizing (250GB RAM + A400)](#201-hardware-profile--capacity-sizing-250gb-ram--a400)
+    - [20.2 In-Memory RAM Operation Architecture](#202-in-memory-ram-operation-architecture)
+    - [20.3 Operating System & Kernel Page Cache Tuning](#203-operating-system--kernel-page-cache-tuning)
+    - [20.4 Production Stack Configuration (Systemd & Nginx)](#204-production-stack-configuration-systemd--nginx)
+    - [20.5 Step-by-Step Server Deployment Playbook](#205-step-by-step-server-deployment-playbook)
 
 ---
 
@@ -784,3 +790,320 @@ Total Warm Search Latency                                72.9 ms median (96.0 ms
 2. **Deterministic Reproducibility**: Given an identical video file, frame extraction boundaries and timestamps remain byte-for-byte identical across all architectures.
 3. **Hypothesis Neutrality**: Visual evidence for weather conditions is subjected to competing alternative prompt tests, eliminating glare, overcast, and title card false positives.
 4. **Crash-Safe Publication**: Indexing operations commit atomically via SQLite WAL transactions and advisory file locks, ensuring power losses or process interruptions leave no inconsistent data or orphan disk shards.
+
+---
+
+## 20. Production Server Deployment: In-Memory RAM Caching & NVIDIA A400 GPU
+
+This chapter specifies the production deployment architecture for high-throughput, low-latency video search on enterprise server hardware configured with **250 GB of system RAM** and an **NVIDIA A400 GPU (4 GB VRAM)**.
+
+### 20.1 Hardware Profile & Capacity Sizing (250GB RAM + A400)
+
+```mermaid
+graph TB
+    subgraph ServerHardware ["Target Server Architecture"]
+        RAM["250 GB System RAM<br/>(DDR4/DDR5: 50-100 GB/s bandwidth)"]
+        GPU["NVIDIA A400 PCIe GPU<br/>(4 GB GDDR6, 96 GB/s, 50W TDP)"]
+        NVMe["NVMe SSD Storage<br/>(Raw Videos, Proxies & Backups)"]
+        CPU["Multi-Core Host CPU<br/>(AVX-512 / AVX2 SIMD Einsum)"]
+    end
+
+    subgraph MemoryMapping ["In-Memory Operation Strategy"]
+        RAMDisk["RAM Page Cache / tmpfs<br/>100% of embeddings.npy kept in RAM"]
+        VRAMAlloc["VRAM Allocation:<br/>• 1.5 GB SigLIP 2 FP16 Weights<br/>• 0.35 GB CUDA Context<br/>• 0.05 GB Text Query Tensors<br/>• ~2.1 GB Free Headroom"]
+    end
+
+    NVMe -->|One-time boot load| RAMDisk
+    RAMDisk <-->|Zero disk I/O, mmap scan| CPU
+    GPU <-->|Query Encoding (22ms)| CPU
+    VRAMAlloc -.-> GPU
+    RAMDisk -.-> RAM
+```
+
+#### Memory Sizing: 250 GB RAM
+Each frame embedding requires exactly $1,536\text{ bytes}$ ($768 \text{ dimensions} \times 2 \text{ bytes Float16}$). With 250 GB of system memory:
+
+$$\text{Capacity}_{\text{vectors}} = \frac{220 \times 10^9 \text{ bytes}}{1,536 \text{ bytes/frame}} \approx 143,229,000 \text{ frames}$$
+
+At the default sampling rate of $1.0\text{ FPS}$:
+$$\text{Max Library Duration in RAM} = \frac{143,229,000 \text{ seconds}}{3,600} \approx \mathbf{39,785 \text{ hours}} \quad (\approx \mathbf{4.54 \text{ years of continuous video}})$$
+
+```
+========================================================================================
+Library Size (at 1 FPS)    Total Frames      Vector Footprint in RAM   Percentage of 250 GB
+========================================================================================
+100 Hours                  360,000           527 MiB                   0.21%
+1,000 Hours                3,600,000         5.15 GiB                  2.06%
+5,000 Hours                18,000,000        25.75 GiB                 10.30%
+10,000 Hours               36,000,000        51.50 GiB                 20.60%
+25,000 Hours               90,000,000        128.75 GiB                51.50%
+40,000 Hours               144,000,000       206.00 GiB                82.40%
+========================================================================================
+```
+
+Even for a massive enterprise library of $10,000\text{ hours}$, the entire vector index occupies only **$51.5\text{ GB}$**, leaving nearly $200\text{ GB}$ of RAM free for the Linux operating system, SQLite query cache, and web server buffers.
+
+#### GPU Sizing: NVIDIA A400 (4 GB VRAM)
+The NVIDIA A400 is an Ampere-based low-profile workstation GPU (768 CUDA cores, 24 Gen 3 Tensor Cores, 4 GB GDDR6 on a 64-bit bus delivering $96\text{ GB/s}$, $50\text{W}$ max power).
+
+DriveSearch’s **Google SigLIP 2 Base** (`google/siglip2-base-patch16-224`) model allocates:
+- **Model Parameters (Float16 weights)**: $1,500\text{ MB}$ ($1.43\text{ GiB}$).
+- **PyTorch CUDA Context & Runtime**: $\approx 350\text{ MB}$.
+- **Text Query Embedding Batch** ($K=1\text{ to }24\text{ prompts}$, sequence length 64): $\approx 25\text{ MB}$.
+- **Image Indexing Batch** ($B=24\text{ frames}$, $224\times 224$ pixels): $\approx 450\text{ MB}$.
+- **Total VRAM Footprint during Search**: **$\approx 1.88\text{ GB}$** out of $4.0\text{ GB}$ available.
+- **Available Headroom**: **$\approx 2.12\text{ GB}$** ($53\%$ free VRAM).
+
+The A400's 4 GB memory ceiling is therefore structurally protected against out-of-memory (OOM) errors during inference.
+
+---
+
+### 20.2 In-Memory RAM Operation Architecture
+
+To guarantee that queries execute at physical memory bandwidth ($50\text{--}100\text{ GB/s}$) rather than NVMe speed ($3\text{--}7\text{ GB/s}$) or spinning disk speed ($150\text{ MB/s}$), DriveSearch supports two zero-code-change in-memory deployment topologies:
+
+#### Strategy A: Kernel Page Cache Pre-Warming (Recommended)
+`search.py` loads vector shards using memory-mapped files:
+```python
+vectors = np.load(path, mmap_mode="r", allow_pickle=False)
+```
+In Linux, memory-mapped files are backed directly by the kernel's unified page cache. With 250 GB of RAM, the kernel can keep every byte of `embeddings.npy` in RAM indefinitely without eviction.
+
+1. **Pre-Warming**: On server boot or application startup, a background process sequentially reads all `embeddings.npy` files:
+   ```bash
+   # Touch every page into Linux page cache
+   find /var/drivesearch/data/index/shards -name "embeddings.npy" -exec cat {} + > /dev/null
+   ```
+2. **Result**: Subsequent `np.load(..., mmap_mode="r")` calls trigger **zero disk page faults**. Matrix multiplications (`block @ query.T`) read directly from host DDR RAM channels at memory speed.
+
+#### Strategy B: Dedicated `tmpfs` RAM-Disk Shard Mount
+For systems requiring an ironclad guarantee that vector shards never touch disk during queries:
+1. Mount a $100\text{ GB}$ `tmpfs` volume in RAM:
+   ```bash
+   sudo mkdir -p /dev/shm/drivesearch-shards
+   sudo mount -t tmpfs -o size=100G,mode=0755 tmpfs /dev/shm/drivesearch-shards
+   ```
+2. Link the index shards directory to the RAM disk:
+   ```bash
+   ln -s /dev/shm/drivesearch-shards /var/drivesearch/data/index/shards
+   ```
+3. Keep persistent backups on NVMe using an atomic `rsync` sync script upon shard publication.
+
+---
+
+### 20.3 Operating System & Kernel Page Cache Tuning
+
+Apply the following production parameters to `/etc/sysctl.d/99-drivesearch.conf` on the 250 GB server:
+
+```ini
+# /etc/sysctl.d/99-drivesearch.conf
+
+# Discourage the kernel from reclaiming memory-mapped file pages
+vm.vfs_cache_pressure = 10
+
+# Avoid swapping vector pages under all circumstances
+vm.swappiness = 1
+
+# Allow millions of concurrent memory-mapped shard files
+vm.max_map_count = 2000000
+
+# Optimize dirty page flush writeback for shard publishing
+vm.dirty_background_ratio = 5
+vm.dirty_ratio = 10
+
+# Increase socket backlog for high concurrent search traffic
+net.core.somaxconn = 4096
+net.ipv4.tcp_max_syn_backlog = 4096
+
+# Enable TCP BBR congestion control for fast video segment delivery
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+```
+
+Apply immediately with:
+```bash
+sudo sysctl --system
+```
+
+---
+
+### 20.4 Production Stack Configuration (Systemd & Nginx)
+
+In a server environment, DriveSearch runs as a systemd-managed daemon behind an Nginx reverse proxy providing TLS termination, client authentication, and HTTP/2 range streaming.
+
+```mermaid
+flowchart LR
+    Client["Browser / Mobile Client"] -->|HTTPS (Port 443)| Nginx["Nginx Reverse Proxy<br/>• TLS Termination<br/>• HTTP Range Pass-Through<br/>• Gzip Off for MP4/JPEG"]
+    Nginx -->|HTTP (127.0.0.1:8765)| Uvicorn["FastAPI / Uvicorn Server<br/>(drivesearch.web:app)"]
+    Uvicorn --> SigLIP["SigLIP 2 on NVIDIA A400<br/>(CUDA FP16 Text Encoder)"]
+    Uvicorn --> MMap["RAM Vector Scan<br/>(250 GB RAM Page Cache)"]
+```
+
+#### 1. Systemd Service Unit (`/etc/systemd/system/drivesearch.service`)
+
+```ini
+[Unit]
+Description=DriveSearch In-Memory Video Search Service
+After=network.target nvidia-persistenced.service
+Wants=nvidia-persistenced.service
+
+[Service]
+Type=simple
+User=drivesearch
+Group=drivesearch
+WorkingDirectory=/var/drivesearch
+Environment="PATH=/var/drivesearch/.venv/bin:/usr/local/cuda/bin:/usr/bin"
+Environment="DRIVESEARCH_DATA=/var/drivesearch/data"
+Environment="DRIVESEARCH_DEVICE=cuda"
+Environment="CUDA_VISIBLE_DEVICES=0"
+Environment="HF_HUB_OFFLINE=1"
+Environment="TOKENIZERS_PARALLELISM=false"
+
+# Warm up memory-mapped embeddings into Linux Page Cache before serving
+ExecStartPre=/bin/sh -c 'find /var/drivesearch/data/index/shards -name "embeddings.npy" -exec cat {} + > /dev/null 2>&1 || true'
+
+# Launch Uvicorn with single worker to serialize GPU inference cleanly
+ExecStart=/var/drivesearch/.venv/bin/python -m uvicorn drivesearch.web:app \
+  --host 127.0.0.1 \
+  --port 8765 \
+  --workers 1 \
+  --log-level info \
+  --no-access-log
+
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+LimitMEMLOCK=infinity
+
+[Install]
+WantedBy=multi-user.target
+```
+
+#### 2. Nginx Reverse Proxy Configuration (`/etc/nginx/sites-available/drivesearch`)
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name drivesearch.internal.example.org;
+
+    ssl_certificate /etc/ssl/certs/drivesearch.crt;
+    ssl_certificate_key /etc/ssl/private/drivesearch.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+
+    # Maximum upload size for video ingestion
+    client_max_body_size 50G;
+
+    # Disable buffering and compression for video streaming
+    proxy_buffering off;
+    proxy_http_version 1.1;
+
+    # CRITICAL: Preserve byte-range requests for instant video seeking
+    proxy_set_header Range $http_range;
+    proxy_set_header If-Range $http_if_range;
+
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Disable gzip on media endpoints to avoid breaking byte offsets
+        location ~* \.(mp4|webm|jpg|jpeg)$ {
+            proxy_pass http://127.0.0.1:8765;
+            gzip off;
+            expires 30d;
+            add_header Cache-Control "public, no-transform";
+        }
+    }
+}
+```
+
+---
+
+### 20.5 Step-by-Step Server Deployment Playbook
+
+#### Phase 1: OS & NVIDIA Driver Installation (Ubuntu 24.04 LTS / Debian 12)
+```bash
+# Update base system
+sudo apt-get update && sudo apt-get upgrade -y
+sudo apt-get install -y build-essential git curl ffmpeg libavcodec-dev libavformat-dev libavutil-dev
+
+# Install NVIDIA driver and CUDA 12 for NVIDIA A400
+sudo apt-get install -y nvidia-driver-550-server nvidia-utils-550-server
+sudo nvidia-smi --persistence-mode=1
+
+# Verify NVIDIA A400 is detected with 4GB VRAM
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
+```
+
+#### Phase 2: Create Service User and Deploy Code
+```bash
+# Create dedicated unprivileged service user
+sudo useradd -r -m -d /var/drivesearch -s /bin/bash drivesearch
+sudo -u drivesearch git clone https://github.com/drivesearch/drivesearch.git /var/drivesearch
+cd /var/drivesearch
+
+# Create Python 3.12 virtual environment
+sudo -u drivesearch python3.12 -m venv .venv
+sudo -u drivesearch .venv/bin/pip install --upgrade pip wheel
+sudo -u drivesearch .venv/bin/pip install -r requirements.txt
+```
+
+#### Phase 3: Pre-Download Model Weights & Pre-Warming Script
+```bash
+# Download SigLIP 2 model weights locally
+sudo -u drivesearch .venv/bin/python -m drivesearch download-model
+
+# Create a dedicated memory-warming script
+sudo -u drivesearch tee scripts/warm_ram.py << 'EOF'
+import time
+from pathlib import Path
+import numpy as np
+
+shards = Path("/var/drivesearch/data/index/shards")
+print("Pre-warming vector shards into RAM...")
+t0 = time.perf_counter()
+total_bytes = 0
+count = 0
+for npy in shards.rglob("embeddings.npy"):
+    arr = np.load(npy, mmap_mode="r")
+    _ = arr.sum()  # Read every byte to force kernel page-in
+    total_bytes += arr.nbytes
+    count += 1
+dt = time.perf_counter() - t0
+print(f"Warmed {count} shards ({total_bytes / (1024**2):.1f} MiB) into RAM in {dt:.3f}s ({total_bytes / dt / (1024**2):.1f} MiB/s)")
+EOF
+```
+
+#### Phase 4: Enable and Start Services
+```bash
+# Register and start systemd service
+sudo cp /var/drivesearch/scripts/drivesearch.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now drivesearch.service
+
+# Check status and verify CUDA binding
+sudo systemctl status drivesearch.service
+curl -s http://127.0.0.1:8765/api/status | jq .
+```
+
+#### Phase 5: Verification on Server
+Execute the automated test suite and benchmark on the NVIDIA A400:
+```bash
+# Run unit tests
+sudo -u drivesearch .venv/bin/python -m unittest discover -s tests -v
+
+# Run verification against the live model on CUDA
+sudo -u drivesearch .venv/bin/python -m drivesearch verify --demo
+
+# Run the official benchmark
+sudo -u drivesearch .venv/bin/python -m drivesearch benchmark
+```
+
+Expected output on NVIDIA A400 with 250 GB RAM:
+- **Text Encoder Warm Latency**: $\approx 22\text{--}28\text{ ms}$
+- **Exact Memory-Mapped RAM Scan**: $\approx 15\text{--}40\text{ ms}$ (zero disk page faults)
+- **Total Search Response Time**: **$\approx 45\text{--}70\text{ ms}$** end-to-end
+
