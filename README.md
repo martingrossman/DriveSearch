@@ -1,0 +1,61 @@
+# DriveSearch
+
+DriveSearch finds moments in your local driving videos from a text description. Google SigLIP 2 matches the description directly against sampled image frames. Searching and playback run on your Mac without an internet connection after setup.
+
+## First run on Apple Silicon
+
+Open macOS Terminal in the DriveSearch project folder and run:
+
+```bash
+./setup.sh --launch
+```
+
+Setup initializes Git if needed, installs Python 3.12 and dependencies inside this folder, downloads the model and 20 original demo videos, then indexes the footage at 1 FPS. It tests the installation, measures indexing and warm search performance, and opens [DriveSearch on localhost](http://127.0.0.1:8765/). Keep the Terminal window open while you use the app. Press Control-C to stop the server. No Homebrew, Docker, sudo, account, or API key is required.
+
+Setup reuses completed downloads. If Wikimedia rate-limits a request, the downloader waits for the server’s retry interval.
+
+For later use, run `./start.sh`. The app binds to IPv4 loopback on port 8765. Set `DRIVESEARCH_PORT=8766` if that port is in use, or use `./start.sh --no-open` to skip opening the browser.
+
+## Find a moment
+
+Try **Foggy road with cars**, **Cars in heavy snowfall**, or **A pedestrian crossing the street**. Click a result to play the video from its highest-scoring frame. Each result shows both the representative timestamp and the range of adjacent matching frames. The score is a cosine similarity on a −1 to 1 scale.
+
+To index your own footage, copy it into `data/videos/` and click **Manage index → Index videos**. Subfolders work. The sampling rate can be set from 0.1 to 10 FPS. The default is 1 FPS. Unchanged videos are skipped. A new timestamp, file size, model revision, or sampling rate triggers reindexing. Removing a source removes its index entry during the next indexing run. A failed replacement retains the previous index entry until a successful reindex.
+
+```bash
+.venv/bin/python -m drivesearch index --fps 1
+.venv/bin/python -m drivesearch stats
+.venv/bin/python -m drivesearch verify --demo
+.venv/bin/python -m drivesearch benchmark
+```
+
+The benchmark writes `data/benchmark.json` with indexing throughput, storage by type, and separate timings for text encoding and exact search. To measure a fresh index without replacing the live index, use `benchmark --reindex`. The initial benchmark includes video decoding, embedding, thumbnail generation, browser transcodes, and index writes in its indexing throughput. Queries are measured in-process. The first-query timing includes loading the model.
+
+## What is stored
+
+Open the [interactive storage calculator](http://127.0.0.1:8765/static/storage-calculator.html) to estimate the size of your library and index. The same HTML file works offline.
+
+| Path | Contents |
+|---|---|
+| `data/videos/` | Original videos. [Demo footage sources and licenses](VIDEO_SOURCES.md). |
+| `data/model/` | Pinned [Google SigLIP 2 Base 224](https://huggingface.co/google/siglip2-base-patch16-224) weights and processor files under Apache 2.0. |
+| `data/index/metadata.sqlite3` | Relative filenames, source fingerprints, index settings, shard IDs, timestamps in microseconds, and storage statistics. |
+| `data/index/shards/` | One NumPy Float16 matrix per indexed video. Each row is a 768-dimensional L2-normalized frame embedding. JPEG thumbnails and H.264 playback copies are stored alongside their matrices. |
+
+The embedding payload is 1,536 bytes per frame, about 5.27 MiB per hour at 1 FPS, before SQLite, thumbnails, or playback copies. At search time, vectors are cast to Float32 and compared against normalized text embeddings with exact cosine similarity, including their norms after Float16 quantization. Consecutive samples close enough in time merge into one segment. By default, the search shows segments within 0.045 cosine of the best eligible frame.
+
+Explicit sunny-weather queries require visual evidence of sunshine and a lead over competing weather descriptions. Short queries such as **sunny** rank by the strongest sunshine phrase. Queries that also specify vehicles, road types, or other details rank the eligible frames by the full query. This check can return an empty result when the evidence is weak.
+
+Frames are encoded on MPS with Float16 model weights and normalized in Float32 before storage. On Macs with MPS, the launcher selects MPS. Set `DRIVESEARCH_DEVICE=cpu` to run a CPU comparison. Unsupported MPS operations can use PyTorch's CPU fallback. Files in other video formats are decoded locally and served through an H.264 playback copy to support browser seeking. Search uses only image and text embeddings. Audio, filenames, source descriptions, and annotations play no role in ranking.
+
+## Project-scoped permissions
+
+From a managed Codex session, automating the first run requires write access to this project's `.git`, outbound HTTPS for the downloads, and the ability to bind to and connect to `127.0.0.1`. The initial downloads use GitHub releases for uv and Python, PyPI for wheels, Hugging Face for the model, and Wikimedia Commons for footage. If your managed profile cannot grant those permissions, run `./setup.sh --launch` from macOS Terminal. The script keeps tools, models, and data inside the project. Its web server uses loopback only.
+
+## Development
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+The tests cover exact cosine scoring, segment merging, real video sampling and transcoding, and SQLite replacement and removal. The separate `verify --demo` command runs the actual SigLIP 2 encoder, verifies the 20 demo clips are indexed, and exercises the FastAPI endpoints, JPEG thumbnails, and MP4 byte ranges.

@@ -1,0 +1,1 @@
+"""Local semantic video search."""

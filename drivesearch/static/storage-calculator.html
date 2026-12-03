@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Video storage calculator · DriveSearch</title>
+<style>
+:root{color-scheme:dark;--base:#111514;--panel:#1a201d;--line:#364139;--text:#eef3ec;--muted:#a5b2a8;--accent:#c8ef9d;--mono:ui-monospace,SFMono-Regular,Consolas,monospace;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--base);color:var(--text);line-height:1.55;min-width:290px}
+header{border-bottom:1px solid var(--line)}
+header div,main{max-width:1230px;width:calc(100% - 64px);margin-inline:auto}
+header div{min-height:60px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+a{color:var(--accent);text-decoration-thickness:1px;text-underline-offset:3px}
+.brand{font-size:17px;font-weight:720;letter-spacing:-.035em;color:var(--text);text-decoration:none}
+.back{font-size:13px}
+main{padding:42px 0 56px}
+.hero{margin-bottom:26px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(35px,6vw,65px);font-weight:750;line-height:1.05;letter-spacing:-.064em}
+.hero p{margin-top:11px;color:var(--muted);max-width:66ch}
+.layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr);gap:20px;align-items:start}
+.inputs{display:grid;gap:15px}
+.panel,details{background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.panel{padding:19px}
+h2{font-size:17px;letter-spacing:-.025em;margin-bottom:12px}
+h3{font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.field{display:grid;gap:5px;align-content:start}
+.wide{grid-column:1/-1}
+label,.label{font-size:13px;font-weight:600}
+input,select{width:100%;min-width:0;background:#111713;border:1px solid #465348;border-radius:7px;padding:8px 9px;color:var(--text);font:inherit;font-size:14px}
+input:disabled{opacity:.52}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+small,.hint{color:var(--muted);font-size:12px}
+.hint{margin-top:11px}
+.output{position:sticky;top:18px}
+.output-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.output-top h2{margin:0}
+.units{width:auto;padding:5px 8px;font-size:12px}
+.total{font-size:clamp(32px,5vw,53px);line-height:1.05;color:var(--accent);font-weight:720;letter-spacing:-.055em;margin:9px 0 5px}
+.mono,output,.total{font-variant-numeric:tabular-nums}
+.headline-sub{color:var(--muted);font-size:13px}
+.stack{display:flex;height:10px;overflow:hidden;border-radius:99px;background:#2c362d;margin:19px 0 8px}
+.stack span{height:100%}
+.usage{margin:0;padding:0;display:grid;list-style:none}
+.usage li{display:grid;grid-template-columns:9px minmax(0,1fr) max-content;gap:8px;align-items:center;border-bottom:1px solid #303a33;padding:8px 0;font-size:13px}
+.usage li:last-child{border-bottom:0}
+.swatch{width:8px;height:8px;border-radius:50%}
+.usage output{font-family:var(--mono);font-size:12px}
+.totals{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:17px 0 0;padding-top:13px;border-top:1px solid var(--line)}
+.totals dt{font-size:12px;color:var(--muted)}
+.totals dd{margin:4px 0 0;font-size:16px;font-weight:670}
+details summary{cursor:pointer;padding:13px 15px;font-size:14px;font-weight:630}
+details > div{padding:0 15px 15px}
+details p{font-size:13px;color:var(--muted)}
+details p+p{margin-top:8px}
+.quality{margin-top:20px}
+.quality p{margin-top:10px}
+.quality label{margin-top:0}
+.measure{margin-top:13px}
+.measure summary{padding:10px 12px}
+.measure > div{padding:0 12px 12px}
+.measure .grid{margin-top:9px}
+.measure output{font-weight:670;color:var(--accent)}
+.capture{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;background:#242f26;border:1px solid #405444;border-radius:8px;margin-top:12px;padding:10px 12px}
+.capture output{color:var(--accent);font-size:17px;font-weight:700}
+.formula{font-family:var(--mono);color:#c3d0c4;font-size:11px;overflow-wrap:anywhere}
+.sources{margin-top:18px;display:flex;gap:8px 15px;flex-wrap:wrap;font-size:12px}
+@media(max-width:850px){.layout{grid-template-columns:1fr}.output{position:static}}
+@media(max-width:540px){main,header div{width:calc(100% - 28px)}main{padding-top:27px}.panel{padding:15px}.grid{gap:9px}.layout{gap:13px}.usage li{font-size:12px}}
+</style>
+</head>
+<body>
+<header><div><span class="brand">DriveSearch</span><a class="back" id="back" href="/" hidden>Back to video search</a></div></header>
+<main>
+<section class="hero">
+  <h1>Video storage calculator</h1>
+  <p>Estimate how much disk space your footage and searchable index need. Change the inputs to see what gets stored and how often your sample rate captures a short event.</p>
+</section>
+<div class="layout">
+  <div class="inputs">
+    <section class="panel" aria-labelledby="footage-heading">
+      <h2 id="footage-heading">Footage</h2>
+      <div class="grid">
+        <div class="field"><label for="count">Number of videos</label><input id="count" type="number" min="1" max="1000000" step="1" value="200"></div>
+        <div class="field"><label for="format">Video format</label><select id="format">
+          <option value="h264">MP4 · H.264</option><option value="hevc">MP4 / MOV · HEVC</option><option value="vp9">WebM · VP9</option>
+          <option value="av1">WebM · AV1</option><option value="prores">MOV · ProRes</option><option value="other">Other / mixed</option>
+        </select></div>
+        <div class="field wide"><label for="mode">Values you know</label><select id="mode">
+          <option value="bitrate">Average duration + bitrate</option><option value="size">Average duration + total file size</option>
+          <option value="infer">Total file size + bitrate</option>
+        </select></div>
+        <div class="field" id="minutes-field"><label for="minutes">Average minutes per video</label><input id="minutes" type="number" min="0.001" step="any" value="10"></div>
+        <div class="field" id="bitrate-field"><label for="bitrate">Average bitrate, Mb/s</label><input id="bitrate" type="number" min="0.001" step="any" value="12"></div>
+        <div class="field" id="volume-field" hidden><label for="volume">Total source size, GB</label><input id="volume" type="number" min="0.001" step="any" value="180"></div>
+        <div class="field"><label for="camera-fps">Source frames per second</label><input id="camera-fps" type="number" min="0.01" step="any" value="30"></div>
+      </div>
+      <p class="hint">Format presets fill in illustrative bitrates. Use the actual average bitrate including audio, or enter measured file size.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="embedding-heading">
+      <h2 id="embedding-heading">Sampling and embeddings</h2>
+      <div class="grid">
+        <div class="field"><label for="sample-fps">Index samples per second</label><input id="sample-fps" type="number" min="0.1" max="10" step="any" value="1"></div>
+        <div class="field"><label for="preset">Model preset</label><select id="preset">
+          <option value="base">SigLIP 2 Base 224</option><option value="large">SigLIP 2 So400m 384</option>
+          <option value="clip">CLIP ViT-B/32</option><option value="custom">Custom</option>
+        </select></div>
+        <div class="field"><label for="dims">Embedding dimensions</label><input id="dims" type="number" min="1" max="65536" step="1" value="768"></div>
+        <div class="field"><label for="dtype">Embedding storage type</label><select id="dtype">
+          <option value="2">Float16 · 2 bytes</option><option value="4">Float32 · 4 bytes</option><option value="1">Int8 · 1 byte</option>
+        </select></div>
+        <div class="field"><label for="weights">Model download, GB</label><input id="weights" type="number" min="0" step="any" value="1.54"></div>
+        <div class="field"><label for="proxy">Browser playback copies</label><select id="proxy">
+          <option value="auto">Estimate from video format</option><option value="all">Create for every video</option><option value="none">No playback copies</option>
+        </select></div>
+      </div>
+      <p class="hint">DriveSearch currently uses SigLIP 2 Base 224 with Float16 storage. Changing a preset here estimates a different configuration.</p>
+    </section>
+
+    <details>
+      <summary>Thumbnail, SQLite and playback assumptions</summary>
+      <div class="grid">
+        <div class="field"><label for="thumb">JPEG per frame, KiB</label><input id="thumb" type="number" min="0" step="any" value="12"></div>
+        <div class="field"><label for="metadata">SQLite bytes per frame</label><input id="metadata" type="number" min="0" step="any" value="32"></div>
+        <div class="field"><label for="proxy-bitrate">Playback copy bitrate, Mb/s</label><input id="proxy-bitrate" type="number" min="0" step="any" value="2.5"></div>
+        <div class="field"><label for="runtime">Python, packages and cache, GB</label><input id="runtime" type="number" min="0" step="any" value=".75"></div>
+        <p class="hint wide">The estimate includes 128 bytes of NumPy header per video, 20 KiB of SQLite overhead, and 256 metadata bytes per video. Actual JPEG and playback sizes depend on image detail and codec settings. A mixed library assumes copies for every clip.</p>
+      </div>
+    </details>
+  </div>
+
+  <aside class="panel output" aria-labelledby="estimate-heading">
+    <div class="output-top"><h2 id="estimate-heading">Estimated disk space</h2><select id="units" class="units" aria-label="Storage display units"><option>GB</option><option>GiB</option></select></div>
+    <div id="total" class="total" aria-live="polite"></div>
+    <p id="estimate-context" class="headline-sub"></p>
+    <div class="stack" id="stack" aria-hidden="true"></div>
+    <ul class="usage" id="usage"></ul>
+    <dl class="totals">
+      <div><dt>Search index</dt><dd id="total-index"></dd></div>
+      <div><dt>Everything added to originals</dt><dd id="extra"></dd></div>
+      <div><dt>Embedding bytes per frame</dt><dd id="bytes-frame"></dd></div>
+      <div><dt>Index per hour of video</dt><dd id="per-hour"></dd></div>
+    </dl>
+    <p class="hint" id="index-note"></p>
+  </aside>
+</div>
+
+<section class="panel quality" aria-labelledby="quality-heading">
+  <h2 id="quality-heading">Sampling coverage and search accuracy</h2>
+  <div class="grid">
+    <div class="field"><label for="scene">Type of footage or event</label><select id="scene">
+      <option value="weather">Fog, rain or road spray</option><option value="vehicles">Large vehicles and road scenes</option>
+      <option value="objects">Small or distant objects</option><option value="brief">Brief crossings or near misses</option>
+      <option value="night">Night, glare or weak contrast</option>
+    </select></div>
+    <div class="field"><label for="visible-time">Time the event is clearly visible, seconds</label><input id="visible-time" type="number" min="0" step="any" value="3"></div>
+  </div>
+  <div class="capture"><div><h3>Chance of sampling at least one frame</h3><span class="hint" id="capture-note"></span></div><output id="capture"></output></div>
+  <p class="hint" id="scene-notes"></p>
+  <p class="hint">The coverage estimate assumes regular sampling and random event timing. Measure search accuracy separately with representative clips and queries. A sampled frame can still be hard for the model to recognize.</p>
+  <details class="measure">
+    <summary>Enter measured search results</summary>
+    <div>
+      <p>Review ranked results for one query and footage type. Count unique events when measuring recall.</p>
+      <div class="grid">
+        <div class="field"><label for="reviewed">Top results reviewed</label><input id="reviewed" type="number" min="1" step="1" placeholder="e.g. 10"></div>
+        <div class="field"><label for="relevant">Relevant results in that group</label><input id="relevant" type="number" min="0" step="1" placeholder="e.g. 7"></div>
+        <div class="field"><label for="known">Known relevant events in footage</label><input id="known" type="number" min="1" step="1" placeholder="e.g. 12"></div>
+        <div class="field"><label for="found">Known events found in the results</label><input id="found" type="number" min="0" step="1" placeholder="e.g. 6"></div>
+      </div>
+      <p>Precision at the review cutoff <output id="precision">—</output> · Event recall <output id="recall">—</output></p>
+    </div>
+  </details>
+</section>
+
+<details class="quality">
+  <summary>What DriveSearch stores</summary>
+  <div>
+    <p>Original video files, a NumPy matrix per indexed video, SQLite filenames and timestamps, JPEG thumbnails, and playback copies when needed. Model weights and the Python environment are one-time costs.</p>
+    <p class="formula">Source size = total seconds × bitrate × 1,000,000 ÷ 8</p>
+    <p class="formula">Embedding payload = sampled frames × dimensions × bytes per element</p>
+    <p class="formula">Coverage ≈ min(1, visible seconds × effective samples per second)</p>
+    <p>The sum represents the steady-state estimate. Indexing and downloads can temporarily require extra room for unfinished files.</p>
+    <div class="sources">
+      <a href="https://huggingface.co/google/siglip2-base-patch16-224/tree/main">SigLIP 2 Base files</a>
+      <a href="https://huggingface.co/google/siglip2-so400m-patch16-384/tree/main">SigLIP 2 So400m files</a>
+      <a href="https://huggingface.co/openai/clip-vit-base-patch32/tree/main">CLIP ViT-B/32 files</a>
+    </div>
+  </div>
+</details>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const formatDefaults = {h264:12, hevc:7, vp9:7, av1:5, prores:140};
+const models = {base:[768,1.54], large:[1152,4.58], clip:[512,.606]};
+const scenes = {
+  weather:[3, "Measure fog, falling rain, wet pavement and spray separately. Reflections, mist and wipers can look similar in a single frame."],
+  vehicles:[2, "Use a mix of distances and viewpoints. Make separate queries for vehicle type, color and road context."],
+  objects:[.8, "Include small and partially obscured targets in your check. A 224-pixel model input can lose detail such as a distant dog or a small traffic sign."],
+  brief:[.35, "Short visibility can fall between samples. Test fast crossings and measure action recognition with video sequences."],
+  night:[2, "Measure night footage separately, especially under glare, low contrast or motion blur."]
+};
+const bytesInGB = 1e9;
+const bytesInGiB = 2 ** 30;
+const integer = new Intl.NumberFormat(undefined, {maximumFractionDigits:0});
+const decimal = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
+const percent = new Intl.NumberFormat(undefined, {style:"percent",maximumFractionDigits:1});
+
+function read(id, fallback = 0) {
+  const box = $(id);
+  if (!box.value || !box.validity.valid) return fallback;
+  return box.valueAsNumber;
+}
+function storage(bytes, binary) {
+  const units = binary ? ["B","KiB","MiB","GiB","TiB","PiB"] : ["B","kB","MB","GB","TB","PB"];
+  const base = binary ? 1024 : 1000;
+  let amount = bytes;
+  let index = 0;
+  while (amount >= base && index < units.length - 1) {
+    amount /= base;
+    index++;
+  }
+  return decimal.format(amount) + " " + units[index];
+}
+function calc(inputs) {
+  const {count, seconds, source, fps, dims, bytes, thumb, metadata, proxy, weights, runtime} = inputs;
+  const frames = count * Math.ceil(seconds / count * fps);
+  const vectors = frames * dims * bytes + 128 * count;
+  const sqlite = frames * metadata + 20 * 1024 + count * 256;
+  const jpg = frames * thumb * 1024;
+  const index = vectors + sqlite + jpg;
+  return {frames, vectors, sqlite, jpg, index, sources:source, proxy, weights, runtime,
+          total:source + index + proxy + weights + runtime};
+}
+function writeMetric(target, numerator, denominator) {
+  if (!$(numerator).value || !$(denominator).value) {
+    $(target).textContent = "—";
+    return;
+  }
+  const value = read(numerator, NaN);
+  const total = read(denominator, NaN);
+  $(target).textContent = Number.isFinite(value) && Number.isFinite(total) && value <= total
+    ? percent.format(value / total) : "Check counts";
+}
+function update() {
+  const mode = $("mode").value;
+  $("minutes-field").hidden = mode === "infer";
+  $("bitrate-field").hidden = mode === "size";
+  $("volume-field").hidden = mode === "bitrate";
+
+  const count = read("count", 1);
+  const bitrate = read("bitrate", 12) * 1e6 / 8;
+  const knownVolume = read("volume") * bytesInGB;
+  const seconds = mode === "infer" ? knownVolume / bitrate : count * read("minutes") * 60;
+  const source = mode === "bitrate" ? seconds * bitrate : knownVolume;
+  const selectedFps = read("sample-fps",1);
+  const fps = Math.min(selectedFps, read("camera-fps",30));
+  const proxyMode = $("proxy").value;
+  const needsProxy = proxyMode === "all" || (proxyMode === "auto" && $("format").value !== "h264");
+  $("proxy-bitrate").disabled = !needsProxy;
+  const fields = {
+    count, seconds, source, fps, dims:read("dims",768), bytes:Number($("dtype").value),
+    thumb:read("thumb"), metadata:read("metadata"), proxy:needsProxy ? seconds * read("proxy-bitrate") * 1e6 / 8 : 0,
+    weights:read("weights") * bytesInGB, runtime:read("runtime") * bytesInGB
+  };
+  const estimate = calc(fields);
+  const binary = $("units").value === "GiB";
+  const fmt = (value) => storage(value, binary);
+  $("total").textContent = decimal.format(estimate.total / (binary ? bytesInGiB : bytesInGB)) + " " + $("units").value;
+  $("estimate-context").textContent = decimal.format(seconds / 3600) + " hours of footage · " + integer.format(estimate.frames) + " sampled frames";
+  const components = [
+    ["Original videos",estimate.sources,"#a4bc9b"], ["Playback copies",estimate.proxy,"#83aeba"], ["JPEG thumbnails",estimate.jpg,"#c9ef9c"],
+    ["NumPy embeddings",estimate.vectors,"#edcb85"], ["SQLite metadata",estimate.sqlite,"#a5a2d4"],
+    ["Model files",estimate.weights,"#8cb8a9"], ["Python, packages and cache",estimate.runtime,"#d7a294"]
+  ];
+  const rows = document.createDocumentFragment();
+  const bar = document.createDocumentFragment();
+  for (const [label, value, color] of components) {
+    const row = document.createElement("li");
+    const dot = document.createElement("span");
+    dot.className = "swatch";
+    dot.style.backgroundColor = color;
+    dot.setAttribute("aria-hidden", "true");
+    const title = document.createElement("span");
+    title.textContent = label;
+    const amount = document.createElement("output");
+    amount.textContent = fmt(value);
+    row.append(dot, title, amount);
+    rows.append(row);
+    const segment = document.createElement("span");
+    segment.style.width = (estimate.total ? value / estimate.total * 100 : 0) + "%";
+    segment.style.backgroundColor = color;
+    bar.append(segment);
+  }
+  $("usage").replaceChildren(rows);
+  $("stack").replaceChildren(bar);
+  $("total-index").textContent = fmt(estimate.index);
+  $("extra").textContent = fmt(estimate.total - source);
+  $("bytes-frame").textContent = integer.format(fields.dims * fields.bytes) + " B";
+  $("per-hour").textContent = seconds ? fmt(estimate.index * 3600 / seconds) : "—";
+  $("index-note").textContent = needsProxy
+    ? "Playback copies are included at the selected bitrate."
+    : "Playback copies are set to zero. DriveSearch can play compatible H.264 MP4 files directly.";
+  const visible = read("visible-time");
+  $("capture").textContent = percent.format(Math.min(1, visible * fps));
+  $("capture-note").textContent = decimal.format(fps) + (fps === 1 ? " sample" : " samples") + " per second · " +
+    decimal.format(1 / fps) + (fps === 1 ? " second" : " seconds") + " between samples";
+  $("scene-notes").textContent = scenes[$("scene").value][1];
+  writeMetric("precision","relevant","reviewed");
+  writeMetric("recall","found","known");
+}
+$("back").hidden = !["http:","https:"].includes(location.protocol);
+$("format").addEventListener("change", () => {
+  const preset = formatDefaults[$("format").value];
+  if (preset) $("bitrate").value = preset;
+  update();
+});
+$("preset").addEventListener("change", () => {
+  const model = models[$("preset").value];
+  if (model) {
+    $("dims").value = model[0];
+    $("weights").value = model[1];
+  }
+  update();
+});
+for (const id of ["dims","weights"]) $(id).addEventListener("input", () => { $("preset").value = "custom"; });
+$("scene").addEventListener("change", () => {
+  $("visible-time").value = scenes[$("scene").value][0];
+  update();
+});
+document.addEventListener("input", update);
+document.addEventListener("change", update);
+update();
+</script>
+</body>
+</html>

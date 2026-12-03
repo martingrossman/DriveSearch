@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import os
+import statistics
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+from .config import DATA, DEFAULT_FPS, MODEL, MODEL_DIR, MODEL_FILES, REVISION, SOURCES, VIDEOS
+
+MODEL_SHA256 = "612923381c76ec5a9bed335d1c48827e3f2e506ac31b044b63b2031fadee6a0b"
+BENCH_QUERIES = (
+    "Foggy road with cars",
+    "Cars in heavy snowfall",
+    "A pedestrian crossing the street",
+    "Wet pavement and rain while driving",
+    "A truck on a highway",
+)
+
+
+def download_model():
+    import huggingface_hub
+
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    if not all((MODEL_DIR / name).is_file() for name in MODEL_FILES):
+        huggingface_hub.snapshot_download(
+            repo_id=MODEL, revision=REVISION, allow_patterns=MODEL_FILES, local_dir=MODEL_DIR,
+        )
+    with (MODEL_DIR / "model.safetensors").open("rb") as file:
+        if hashlib.file_digest(file, "sha256").hexdigest() != MODEL_SHA256:
+            raise RuntimeError("The downloaded SigLIP 2 weights did not match the published SHA-256.")
+    print(f"SigLIP 2 ready in {MODEL_DIR}", flush=True)
+
+
+def retry_delay(response, attempt):
+    hint = response.headers.get("Retry-After") if response is not None else None
+    if hint:
+        if hint.isdigit():
+            return max(1, int(hint))
+        try:
+            expires = parsedate_to_datetime(hint)
+            return max(1, (expires - datetime.now(timezone.utc)).total_seconds())
+        except (ValueError, TypeError):
+            pass
+    return min(240, 40 * 2 ** attempt)
+
+
+def download_videos():
+    import httpx
+
+    from .media import probe
+
+    manifest = json.loads(SOURCES.read_text())
+    folder = VIDEOS / "demo"
+    folder.mkdir(parents=True, exist_ok=True)
+    timeout = httpx.Timeout(90, connect=25)
+    user_agent = "DriveSearch/1.0 (local semantic video search, Wikimedia Commons demo media)"
+
+    with httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": user_agent}) as client:
+        for index, item in enumerate(manifest, 1):
+            destination = folder / item["filename"]
+            if destination.exists():
+                media = probe(destination)
+                if media.duration <= 0 or abs(media.duration - item["seconds"]) > max(2, 0.02 * item["seconds"]):
+                    raise RuntimeError(f"Unexpected duration for {destination.name}. Remove the incomplete file and retry.")
+                print(f"Already present: {destination.name}", flush=True)
+                continue
+
+            print(f"Downloading {index}/{len(manifest)}: {destination.name}", flush=True)
+            with tempfile.TemporaryDirectory(prefix=".download-", dir=folder) as temp:
+                path = Path(temp) / destination.name
+                for attempt in range(5):
+                    try:
+                        with client.stream("GET", item["download"]) as response:
+                            response.raise_for_status()
+                            with path.open("wb") as file:
+                                for chunk in response.iter_bytes(chunk_size=256 * 1024):
+                                    file.write(chunk)
+                        break
+                    except (httpx.HTTPStatusError, httpx.TransportError) as error:
+                        response = error.response if isinstance(error, httpx.HTTPStatusError) else None
+                        temporary = response is None or response.status_code in {429, 500, 502, 503, 504}
+                        if not temporary or attempt == 4:
+                            raise RuntimeError(f"Could not download {destination.name}. {error}") from error
+                        delay = retry_delay(response, attempt)
+                        status = str(response.status_code) if response is not None else "connection interrupted"
+                        print(f"Wikimedia returned {status}. Retrying this clip in {delay:.0f} seconds.", flush=True)
+                        time.sleep(delay)
+
+                media = probe(path)
+                if media.duration <= 0 or abs(media.duration - item["seconds"]) > max(2, 0.02 * item["seconds"]):
+                    raise RuntimeError(f"Unexpected duration for {destination.name}: {media.duration:.2f} seconds.")
+                path.replace(destination)
+                print(f"Downloaded {destination.name} ({media.duration:.1f} s)", flush=True)
+            # Leave room for other clients on shared connections and avoid bursts.
+            if index < len(manifest):
+                time.sleep(7)
+
+    print(f"{len(manifest)} licensed demo videos available in {folder}", flush=True)
+
+
+def progress_reporter():
+    last_line = None
+
+    def show(progress):
+        nonlocal last_line
+        line = (f"{progress['done']}/{progress['total']} videos · {progress['stage']}"
+                + (f": {progress['file']}" if progress["file"] else ""))
+        if line != last_line:
+            print(line, flush=True)
+            last_line = line
+    return show
+
+
+def verify_app(store, encoder, demo=False):
+    from fastapi.testclient import TestClient
+
+    from .web import create_app
+
+    original = store.stats()
+    if original["frames"] == 0:
+        raise RuntimeError("Index the video library before verification.")
+    if demo:
+        expected = {"demo/" + item["filename"] for item in json.loads(SOURCES.read_text())}
+        missing = expected - store.rows().keys()
+        if missing:
+            raise RuntimeError("Demo clips missing from the index: " + ", ".join(sorted(missing)))
+
+    checks = []
+    with TestClient(create_app(store, encoder), base_url="http://127.0.0.1") as client:
+        for path, content in [("/", "DriveSearch"), ("/static/app.js", "loadMatch")]:
+            response = client.get(path)
+            response.raise_for_status()
+            if content not in response.text:
+                raise RuntimeError(f"Unexpected application content at {path}.")
+        client.get("/api/status").raise_for_status()
+        for query in BENCH_QUERIES:
+            response = client.get("/api/search", params={"q": query})
+            response.raise_for_status()
+            results = response.json()["results"]
+            if not results or any(a["score"] < b["score"] for a, b in zip(results, results[1:])):
+                raise RuntimeError(f"Expected ranked results for {query!r}.")
+            hit = results[0]
+            if not 0 <= hit["start"] <= hit["time"] <= hit["end"]:
+                raise RuntimeError(f"Invalid timestamps for {hit['filename']}.")
+            thumbnail = client.get(hit["thumbnail"])
+            thumbnail.raise_for_status()
+            if not thumbnail.content.startswith(b"\xff\xd8"):
+                raise RuntimeError("The thumbnail is not JPEG.")
+            video = client.get(hit["video"], headers={"Range": "bytes=0-255"})
+            if video.status_code != 206 or len(video.content) != 256 or b"ftyp" not in video.content[:16]:
+                raise RuntimeError("Video playback endpoint did not return valid MP4 byte ranges.")
+            checks.append({"query": query, "top_file": hit["filename"], "time": hit["time"],
+                           "cosine": hit["score"]})
+    print(json.dumps({"device": encoder.device, "checks": checks}, indent=2))
+
+
+def benchmark(store, encoder, indexing, iterations):
+    from .search import search
+
+    stats = store.stats()
+    if not stats["frames"]:
+        raise RuntimeError("Index the video library before benchmarking.")
+
+    started = time.perf_counter()
+    encoder.warmup()
+    first = search(store, encoder, BENCH_QUERIES[0])
+    warmup_ms = (time.perf_counter() - started) * 1000
+    runs = [search(store, encoder, BENCH_QUERIES[i % len(BENCH_QUERIES)]) for i in range(iterations)]
+
+    def measure(key):
+        values = sorted(run[key] for run in runs)
+        return {"median": round(statistics.median(values), 2),
+                "p95": round(statistics.quantiles(values, n=20, method="inclusive")[-1], 2)}
+
+    report = {
+        "device": encoder.device, "model": MODEL, "revision": REVISION,
+        "stats": stats, "model_bytes": sum((MODEL_DIR / item).stat().st_size for item in MODEL_FILES),
+        "indexing": indexing,
+        "indexing_frames_per_second": (
+            round(indexing["frames"] / indexing["seconds"], 2)
+            if indexing.get("seconds") and indexing.get("frames") else None
+        ),
+        "first_query_with_model_load_ms": round(warmup_ms, 2),
+        "first_query_top_hit": first["results"][0] if first["results"] else None,
+        "search_iterations": iterations, "warm_query_ms": measure("elapsed_ms"),
+        "warm_text_encoder_ms": measure("encode_ms"), "warm_exact_scan_and_merge_ms": measure("search_ms"),
+    }
+    destination = DATA / "benchmark.json"
+    with tempfile.NamedTemporaryFile(mode="w", dir=DATA, delete=False) as file:
+        json.dump(report, file, indent=2)
+        file.write("\n")
+        temporary = file.name
+    os.replace(temporary, destination)
+    print(json.dumps(report, indent=2))
+    print(f"Benchmark saved to {destination}")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="python -m drivesearch")
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("download-model")
+    commands.add_parser("download-videos")
+    commands.add_parser("stats")
+    index = commands.add_parser("index")
+    index.add_argument("--fps", type=float, default=DEFAULT_FPS)
+    index.add_argument("--batch-size", type=int, default=24)
+    index.add_argument("--force", action="store_true")
+    verify = commands.add_parser("verify")
+    verify.add_argument("--demo", action="store_true")
+    bench = commands.add_parser("benchmark")
+    bench.add_argument("--iterations", type=int, default=25)
+    bench.add_argument("--reindex", action="store_true")
+    bench.add_argument("--fps", type=float, default=DEFAULT_FPS)
+    for command in (index, verify, bench):
+        command.add_argument("--device", choices=["auto", "mps", "cpu"],
+                             default=os.environ.get("DRIVESEARCH_DEVICE", "auto"))
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    if args.action == "download-model":
+        download_model()
+        return 0
+    if args.action == "download-videos":
+        download_videos()
+        return 0
+
+    from .store import Store
+
+    store = Store()
+    if args.action == "stats":
+        print(json.dumps(store.stats(), indent=2))
+        return 0
+
+    from .encoder import Encoder
+    from .indexer import index_library
+
+    encoder = Encoder(args.device)
+    if args.action == "index":
+        if not 1 <= args.batch_size <= 96:
+            parser.error("--batch-size must be between 1 and 96.")
+        previous = store.read_progress()
+        outcome = index_library(store, encoder, args.fps, args.batch_size, args.force, progress_reporter())
+        if outcome["state"] == "finished" and outcome["indexed"]:
+            (store.root / "last-successful-index.json").write_text(json.dumps(outcome))
+        print(json.dumps(outcome, indent=2))
+        return 0 if outcome["state"] == "finished" else 1
+    if args.action == "verify":
+        verify_app(store, encoder, args.demo)
+        return 0
+
+    if args.iterations < 2:
+        parser.error("--iterations must be at least 2.")
+    if args.reindex:
+        with tempfile.TemporaryDirectory(prefix="benchmark-index-", dir=DATA) as temporary:
+            scratch = Store(temporary, store.videos)
+            result = index_library(scratch, encoder, args.fps, batch_size=24, announce=progress_reporter())
+            if result["state"] != "finished":
+                raise RuntimeError(f"Benchmark indexing failed: {result['errors']}")
+            benchmark(scratch, Encoder(args.device), result, args.iterations)
+    else:
+        last_index = store.root / "last-successful-index.json"
+        report = json.loads(last_index.read_text()) if last_index.is_file() else store.read_progress()
+        benchmark(store, encoder, report, args.iterations)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (RuntimeError, ValueError, BlockingIOError, OSError) as error:
+        print(f"DriveSearch: {error}", file=sys.stderr)
+        sys.exit(1)

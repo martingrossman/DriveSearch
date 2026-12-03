@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#111414">
+  <title>DriveSearch</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="/" aria-label="DriveSearch home"><span class="brand-mark" aria-hidden="true"></span>DriveSearch</a>
+      <div class="top-actions">
+        <a class="storage-link" href="/static/storage-calculator.html">Storage calculator</a>
+        <span class="runtime" id="runtime"><span class="dot"></span><span id="runtime-text">Connecting</span></span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="search-panel" aria-labelledby="page-title">
+      <h1 id="page-title">Find a moment.</h1>
+      <p class="subtitle">Describe what you want to see in your driving footage.</p>
+      <form id="search-form" role="search">
+        <label for="query" class="sr-only">Search video frames</label>
+        <span class="glass" aria-hidden="true"></span>
+        <input id="query" type="search" maxlength="400" placeholder="Fog on a highway, a dog, a red truck…" required>
+        <button class="primary" type="submit" id="search-button">Search <span aria-hidden="true">↵</span></button>
+      </form>
+      <div class="examples" aria-label="Example searches">
+        <button type="button" class="chip">Foggy road with cars</button>
+        <button type="button" class="chip">Wet pavement and rain while driving</button>
+        <button type="button" class="chip">Cars in snow</button>
+        <button type="button" class="chip">A pedestrian crossing the street</button>
+      </div>
+      <p id="query-message" class="message" role="status" hidden></p>
+    </section>
+
+    <div class="workspace">
+      <section class="player-panel" aria-labelledby="player-heading">
+        <div class="section-top">
+          <h2 id="player-heading">Preview</h2>
+          <span id="match-time" class="mono" hidden></span>
+        </div>
+        <div class="screen">
+          <div class="empty-screen" id="empty-screen">
+            <span class="preview-mark" aria-hidden="true"></span>
+            <p id="empty-title">Your footage goes here</p>
+            <small id="empty-note">Search and select a moment to play it.</small>
+          </div>
+          <video id="player" controls playsinline preload="metadata" hidden></video>
+        </div>
+        <div class="now-playing" id="now-playing" hidden>
+          <div>
+            <h3 id="video-title"></h3>
+            <p id="video-segment" class="mono"></p>
+          </div>
+          <button type="button" class="subtle" id="replay">Jump to match</button>
+        </div>
+        <p id="playback-message" class="message" role="status" hidden></p>
+      </section>
+      <section class="results-panel" aria-labelledby="results-heading">
+        <div class="section-top">
+          <h2 id="results-heading">Matches</h2>
+          <span id="results-count" class="mono muted">—</span>
+        </div>
+        <ol id="results" class="results"></ol>
+        <p id="results-empty" class="list-empty">Your ranked results will appear here.</p>
+      </section>
+    </div>
+
+    <section class="library" aria-labelledby="library-title">
+      <div class="section-top">
+        <h2 id="library-title">Video library</h2>
+        <button id="library-toggle" class="subtle" type="button" aria-expanded="false" aria-controls="library-settings">Manage index</button>
+      </div>
+      <dl class="stats">
+        <div><dt>Videos</dt><dd id="stat-videos">—</dd></div>
+        <div><dt>Sampled frames</dt><dd id="stat-frames">—</dd></div>
+        <div><dt>Footage</dt><dd id="stat-duration">—</dd></div>
+        <div><dt>Embeddings + SQLite</dt><dd id="stat-storage">—</dd></div>
+      </dl>
+      <div id="library-settings" hidden>
+        <p>Copy footage into <code>data/videos/</code> and index the library. Using a different sampling rate reindexes existing videos.</p>
+        <form id="index-form">
+          <label for="fps">Frames per second</label>
+          <input type="number" id="fps" min="0.1" max="10" step="any" value="1" required>
+          <button class="subtle" id="index-button" type="submit">Index videos</button>
+        </form>
+        <p id="index-details" class="mono muted"></p>
+      </div>
+      <div class="progress-panel" id="progress-panel" hidden>
+        <p id="progress-label" role="status"></p>
+        <progress id="progress-bar" max="1"></progress>
+        <ul id="index-errors" hidden></ul>
+      </div>
+    </section>
+  </main>
+
+  <template id="result-template">
+    <li><button class="result" type="button">
+      <span class="thumb"><img alt="" loading="lazy"><span class="stamp mono"></span></span>
+      <span class="result-content"><span class="result-name"></span><span class="result-range mono"></span></span>
+      <span class="result-score mono"></span>
+    </button></li>
+  </template>
+</body>
+</html>

@@ -1,0 +1,53 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from drivesearch.store import Store
+
+
+class StoreTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name)
+        self.store = Store(base / "index", base / "videos")
+        self.source = self.store.videos / "drive.mp4"
+        self.source.write_bytes(b"fixture")
+        self.stat = self.source.stat()
+
+    def publish(self, shard, fps, timestamps):
+        (self.store.shards / shard).mkdir()
+        self.store.publish({
+            "path": self.source.name, "size": self.stat.st_size, "modified": self.stat.st_mtime_ns,
+            "fps": fps, "model": "fixture", "shard": shard, "duration": 3,
+            "frame_count": len(timestamps), "vector_bytes": len(timestamps) * 1536,
+            "thumbnail_bytes": 100, "proxy_bytes": 0,
+        }, timestamps)
+        return self.store.rows()[self.source.name]
+
+    def test_replace_and_remove(self):
+        old = self.publish("old", 1, [0, 1_000_000, 2_000_000])
+        current = self.publish("current", 0.5, [0, 2_000_000])
+        self.assertEqual(old["id"], current["id"])
+        self.assertIsNone(self.store.video(old["id"], "old"))
+        self.assertFalse((self.store.shards / "old").exists())
+        self.assertEqual(self.store.source(current), self.source)
+        with self.store.connect() as db:
+            self.assertEqual(self.store.timestamps(current["id"], db), [0, 2_000_000])
+        self.assertEqual(self.store.stats()["indexed_fps"], [0.5])
+        self.assertEqual(self.store.stats()["frames"], 2)
+        self.source.write_bytes(b"changed contents")
+        self.assertIsNone(self.store.source(current))
+        self.store.prune([current])
+        self.assertFalse(self.store.rows())
+        self.assertFalse((self.store.shards / "current").exists())
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM frames").fetchone()[0], 0)
+
+    def test_progress_detects_interrupted_worker(self):
+        self.store.save_progress({"state": "running"})
+        with self.store.lock("index"):
+            self.assertEqual(self.store.read_progress()["state"], "running")
+        self.assertEqual(self.store.read_progress()["state"], "interrupted")
+        self.store.save_progress({"state": "finished"})
+        self.assertEqual(self.store.read_progress()["state"], "finished")
