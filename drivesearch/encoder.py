@@ -11,9 +11,20 @@ from .config import MODEL_DIR
 
 class Encoder:
     def __init__(self, device="auto"):
-        self.device = ("mps" if torch.backends.mps.is_available() else "cpu") if device == "auto" else device
+        if device == "auto":
+            if torch.backends.mps.is_available():
+                self.device = "mps"
+            elif torch.cuda.is_available():
+                self.device = "cuda"
+            else:
+                self.device = "cpu"
+        else:
+            self.device = device
+
         if self.device == "mps" and not torch.backends.mps.is_available():
             raise RuntimeError("PyTorch cannot access Apple MPS. Check that Python is running natively on arm64.")
+        if self.device == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError("PyTorch cannot access NVIDIA CUDA.")
         self.lock = Lock()
         self.model = None
 
@@ -22,12 +33,12 @@ class Encoder:
             return
 
         if not (MODEL_DIR / "model.safetensors").is_file():
-            raise RuntimeError("The local SigLIP 2 model is missing. Run ./setup.sh first.")
+            raise RuntimeError("The local SigLIP 2 model is missing. Run setup first.")
 
         processor = AutoProcessor.from_pretrained(MODEL_DIR, local_files_only=True, use_fast=True)
         model = AutoModel.from_pretrained(
             MODEL_DIR, local_files_only=True, use_safetensors=True,
-            dtype=torch.float16 if self.device == "mps" else torch.float32,
+            dtype=torch.float16 if self.device in {"mps", "cuda"} else torch.float32,
             attn_implementation="eager",
         ).eval().to(self.device)
         self.processor = processor

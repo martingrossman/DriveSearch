@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>DriveSearch Storage Calculator</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --font-size-base: 16px;
+      --background: #f8faf8;
+      --foreground: #20281f;
+      --muted: #e7ede6;
+      --muted-foreground: #566555;
+      --card: #fff;
+      --border: #d3ddd2;
+      --input: #fff;
+      --ring: #446946;
+      --destructive: #a02b26;
+      --viz-series-1: #65866b;
+      --viz-series-2: #567e98;
+      --viz-series-3: #a67d43;
+      font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #131816;
+        --foreground: #edf2eb;
+        --muted: #2a362d;
+        --muted-foreground: #b1beb0;
+        --card: #202923;
+        --border: #3e4d42;
+        --input: #172019;
+        --ring: #a7cf9f;
+        --destructive: #ffb6ab;
+        --viz-series-1: #a1c698;
+        --viz-series-2: #8fb9d4;
+        --viz-series-3: #d7ae74;
+      }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; color: var(--foreground); background: var(--background); }
+    main { max-width: 48rem; margin-inline: auto; padding: 1.5rem clamp(.8rem, 3vw, 2rem) 2rem; }
+    h2, h3, p { margin: 0; }
+    h2 { font-size: clamp(1.45rem, 5vw, 2.25rem); letter-spacing: -.035em; line-height: 1.16; }
+    h3 { font-size: 1.02rem; }
+    .form-label { font-size: .88rem; font-weight: 600; }
+    .form-control, .form-select {
+      min-height: 44px; padding: .48rem .6rem; border: 1px solid var(--border); border-radius: .45rem;
+      background: var(--input); color: var(--foreground); font: inherit; font-size: 1rem; font-weight: 400;
+    }
+    .form-control:disabled { opacity: .58; }
+    :focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+    .card { padding: .5rem .65rem; background: var(--card); border: 1px solid var(--border); border-radius: .6rem; }
+    .viz-stat-value { font-size: clamp(1rem, 3vw, 1.45rem); font-weight: 660; }
+    .text-small { font-size: .82rem; }
+    .text-muted { color: var(--muted-foreground); }
+    .text-destructive { color: var(--destructive); }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    .text-end { text-align: end; }
+    details { border-top: 1px solid var(--border); }
+    summary { min-height: 44px; padding-block: .6rem; font-weight: 640; }
+    .cursor-interaction { cursor: pointer; }
+    .ds-note { margin-block: .4rem; }
+    .table { width: 100%; border-collapse: collapse; }
+    .table th, .table td { border-bottom: 1px solid var(--border); padding: .38rem 0; }
+    .table th { text-align: start; font-weight: 500; padding-inline-end: .5rem; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+    @media (max-width: 420px) { .table { font-size: .9rem; } }
+  </style>
+</head>
+<body>
+  <main>
+<section id="drivesearch-storage-inline" aria-labelledby="ds-title">
+  <style>
+    #drivesearch-storage-inline { display: grid; gap: calc(var(--font-size-base) * .85); }
+    #drivesearch-storage-inline .ds-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: calc(var(--font-size-base) * .7); }
+    #drivesearch-storage-inline label.ds-field { display: grid; min-width: 0; align-content: start; gap: .3em; }
+    #drivesearch-storage-inline .ds-field > span { overflow-wrap: anywhere; }
+    #drivesearch-storage-inline .ds-field > input,
+    #drivesearch-storage-inline .ds-field > select { min-width: 0; width: 100%; }
+    #drivesearch-storage-inline .ds-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .55em; }
+    #drivesearch-storage-inline .ds-stats > div { min-width: 0; overflow-wrap: anywhere; }
+    #drivesearch-storage-inline .ds-chart { display: flex; gap: 2px; min-height: 9px; overflow: hidden; border-radius: 12px; background: var(--muted); }
+    #drivesearch-storage-inline .ds-chart span { flex-basis: 0; transition: flex-grow .15s ease; }
+    #drivesearch-storage-inline .ds-original { background: var(--viz-series-1); }
+    #drivesearch-storage-inline .ds-index { background: var(--viz-series-2); }
+    #drivesearch-storage-inline .ds-extra { background: var(--viz-series-3); }
+    #drivesearch-storage-inline .ds-section { display: grid; gap: .55em; }
+    #drivesearch-storage-inline details > div { margin-block: .65em .1em; }
+    #drivesearch-storage-inline table { margin: 0; }
+    #drivesearch-storage-inline td:last-child { white-space: nowrap; }
+    #drivesearch-storage-inline .ds-sample { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: .4em; }
+    #drivesearch-storage-inline [hidden] { display: none !important; }
+    @media (max-width: 420px) {
+      #drivesearch-storage-inline .ds-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      #drivesearch-storage-inline .ds-stats > :first-child { grid-column: 1 / -1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #drivesearch-storage-inline .ds-chart span { transition: none; }
+    }
+  </style>
+
+  <h2 id="ds-title">DriveSearch storage calculator</h2>
+  <div class="ds-fields">
+    <label class="ds-field form-label"><span>Number of videos</span><input class="form-control" data-field="count" type="number" min="1" max="1000000" step="1" value="200" inputmode="numeric" required></label>
+    <label class="ds-field form-label" data-when="duration"><span>Average minutes per video</span><input class="form-control" data-field="minutes" type="number" min="0.001" step="any" value="10" inputmode="decimal" required></label>
+    <label class="ds-field form-label" data-when="bitrate"><span>Source bitrate, Mb/s</span><input class="form-control" data-field="bitrate" type="number" min="0.001" step="any" value="12" inputmode="decimal" required></label>
+    <label class="ds-field form-label" data-when="size" hidden><span>Original files, GB</span><input class="form-control" data-field="volume" type="number" min="0.001" step="any" value="180" inputmode="decimal" required></label>
+    <label class="ds-field form-label"><span>Index samples per second</span><input class="form-control" data-field="fps" type="number" min="0.1" max="10" step="any" value="1" inputmode="decimal" required></label>
+  </div>
+
+  <div class="ds-stats" aria-live="polite">
+    <div class="card viz-stat"><div class="text-small text-muted">Total disk space</div><div class="viz-stat-value tabular-nums" data-out="total">183.95 GB</div></div>
+    <div class="card viz-stat"><div class="text-small text-muted">Search index</div><div class="viz-stat-value tabular-nums" data-out="index">1.66 GB</div></div>
+    <div class="card viz-stat"><div class="text-small text-muted">Sampled frames</div><div class="viz-stat-value tabular-nums" data-out="frames">120,000</div></div>
+  </div>
+  <p class="text-small text-muted tabular-nums" data-out="context">33.33 hours of footage · 1,536 bytes per embedding</p>
+  <p class="text-small text-destructive" role="alert" data-out="error" hidden>Enter a valid value in each storage field.</p>
+
+  <details>
+    <summary class="cursor-interaction">Footage and model settings</summary>
+    <div class="ds-fields">
+      <label class="ds-field form-label"><span>Values you know</span><select class="form-select" data-field="mode"><option value="bitrate">Duration and bitrate</option><option value="size">Duration and original file size</option><option value="infer">Original file size and bitrate</option></select></label>
+      <label class="ds-field form-label"><span>Video format</span><select class="form-select" data-field="format"><option value="h264">MP4 · H.264</option><option value="hevc">MP4 / MOV · HEVC</option><option value="vp9">WebM · VP9</option><option value="av1">WebM · AV1</option><option value="prores">MOV · ProRes</option><option value="other">Other or mixed</option></select></label>
+      <label class="ds-field form-label"><span>Source resolution</span><select class="form-select" data-field="resolution"><option value="hd">720p</option><option value="fhd" selected>1080p</option><option value="qhd">1440p</option><option value="uhd">4K · 2160p</option><option value="custom">Other or mixed</option></select></label>
+      <label class="ds-field form-label"><span>Source video FPS</span><input class="form-control" data-field="cameraFps" type="number" min="0.01" step="any" value="30" inputmode="decimal" required></label>
+      <label class="ds-field form-label"><span>Embedding model</span><select class="form-select" data-field="model"><option value="base">SigLIP 2 Base 224</option><option value="large">SigLIP 2 So400m 384</option><option value="clip">CLIP ViT-B/32</option><option value="custom">Custom</option></select></label>
+      <label class="ds-field form-label"><span>Embedding dimensions</span><input class="form-control" data-field="dims" type="number" min="1" max="65536" step="1" value="768" inputmode="numeric" required></label>
+      <label class="ds-field form-label"><span>Embedding storage type</span><select class="form-select" data-field="bytes"><option value="2">Float16 · 2 B</option><option value="2">BFloat16 · 2 B</option><option value="4">Float32 · 4 B</option><option value="1">Int8 · 1 B</option></select></label>
+      <label class="ds-field form-label"><span>Model files, GB</span><input class="form-control" data-field="modelSize" type="number" min="0" step="any" value="1.54" inputmode="decimal" required></label>
+      <label class="ds-field form-label"><span>Display units</span><select class="form-select" data-field="units"><option value="decimal">GB · decimal</option><option value="binary">GiB · binary</option></select></label>
+    </div>
+    <p class="text-small text-muted ds-note">Format and resolution set an illustrative bitrate. Use your measured bitrate or file size for a closer estimate.</p>
+  </details>
+
+  <details>
+    <summary class="cursor-interaction">Thumbnails, metadata and playback copies</summary>
+    <div class="ds-fields">
+      <label class="ds-field form-label"><span>JPEG per frame, KiB</span><input class="form-control" data-field="thumb" type="number" min="0" step="any" value="12" inputmode="decimal" required></label>
+      <label class="ds-field form-label"><span>SQLite bytes per frame</span><input class="form-control" data-field="metadata" type="number" min="0" step="any" value="32" inputmode="decimal" required></label>
+      <label class="ds-field form-label"><span>Browser playback copies</span><select class="form-select" data-field="proxyMode"><option value="auto">Estimate from video format</option><option value="all">Create for every video</option><option value="none">No playback copies</option></select></label>
+      <label class="ds-field form-label"><span>Playback bitrate, Mb/s</span><input class="form-control" data-field="proxyRate" type="number" min="0" step="any" value="2.5" inputmode="decimal" required></label>
+      <label class="ds-field form-label"><span>Python, packages and cache, GB</span><input class="form-control" data-field="runtime" type="number" min="0" step="any" value="0.75" inputmode="decimal" required></label>
+    </div>
+  </details>
+
+  <section class="ds-section" aria-labelledby="ds-breakdown">
+    <h3 id="ds-breakdown">Disk space breakdown</h3>
+    <div class="ds-chart" role="img" aria-label="Disk space split between video originals, search index, and other files" data-chart="storage">
+      <span class="ds-original" data-bar="original" style="flex-grow:180"></span>
+      <span class="ds-index" data-bar="index" style="flex-grow:1.6628"></span>
+      <span class="ds-extra" data-bar="extra" style="flex-grow:2.29"></span>
+    </div>
+    <table class="table table-sm">
+      <caption class="sr-only">Estimated DriveSearch file sizes</caption>
+      <tbody class="tabular-nums">
+        <tr><th scope="row">Original videos</th><td class="text-end" data-out="original">180 GB</td></tr>
+        <tr><th scope="row">NumPy embeddings</th><td class="text-end" data-out="embeddings">184.35 MB</td></tr>
+        <tr><th scope="row">SQLite metadata</th><td class="text-end" data-out="sqlite">3.91 MB</td></tr>
+        <tr><th scope="row">JPEG thumbnails</th><td class="text-end" data-out="thumbs">1.47 GB</td></tr>
+        <tr><th scope="row">Playback copies</th><td class="text-end" data-out="proxy">0 B</td></tr>
+        <tr><th scope="row">Model files</th><td class="text-end" data-out="weights">1.54 GB</td></tr>
+        <tr><th scope="row">Python, packages and cache</th><td class="text-end" data-out="runtime">750 MB</td></tr>
+      </tbody>
+    </table>
+    <p class="text-small text-muted tabular-nums" data-out="extra">3.95 GB added to originals · 49.88 MB of index per hour</p>
+  </section>
+
+  <details>
+    <summary class="cursor-interaction">Sampling coverage and search accuracy</summary>
+    <div class="ds-section">
+      <div class="ds-fields">
+        <label class="ds-field form-label"><span>Type of event</span><select class="form-select" data-field="scene"><option value="weather">Fog, rain or road spray</option><option value="vehicles">Large vehicles and roads</option><option value="objects">Small or distant objects</option><option value="brief">Brief crossings or near misses</option><option value="night">Night, glare or weak contrast</option></select></label>
+        <label class="ds-field form-label"><span>Seconds clearly visible</span><input class="form-control" data-field="visible" type="number" min="0" step="any" value="3" inputmode="decimal" required></label>
+      </div>
+      <div class="ds-sample" aria-live="polite"><span>Chance of sampling at least one frame</span><output class="tabular-nums" data-out="coverage">100%</output></div>
+      <p class="text-small text-muted">Assumes regular sampling and random event timing. Measure search accuracy from reviewed results.</p>
+      <div class="ds-fields">
+        <label class="ds-field form-label"><span>Top results reviewed</span><input class="form-control" data-field="reviewed" type="number" min="1" step="1" inputmode="numeric" placeholder="10"></label>
+        <label class="ds-field form-label"><span>Relevant results</span><input class="form-control" data-field="relevant" type="number" min="0" step="1" inputmode="numeric" placeholder="7"></label>
+        <label class="ds-field form-label"><span>Known relevant events</span><input class="form-control" data-field="known" type="number" min="1" step="1" inputmode="numeric" placeholder="12"></label>
+        <label class="ds-field form-label"><span>Unique events found</span><input class="form-control" data-field="found" type="number" min="0" step="1" inputmode="numeric" placeholder="6"></label>
+      </div>
+      <div class="ds-sample" aria-live="polite"><span>Precision <output class="tabular-nums" data-out="precision">—</output></span><span>Event recall <output class="tabular-nums" data-out="recall">—</output></span></div>
+    </div>
+  </details>
+
+  <script>
+    (() => {
+      const root = document.getElementById("drivesearch-storage-inline");
+      const fields = Object.fromEntries([...root.querySelectorAll("[data-field]")].map(node => [node.dataset.field, node]));
+      const outputs = Object.fromEntries([...root.querySelectorAll("[data-out]")].map(node => [node.dataset.out, node]));
+      const bars = Object.fromEntries([...root.querySelectorAll("[data-bar]")].map(node => [node.dataset.bar, node]));
+      const storageOutputs = ["total", "index", "frames", "context", "original", "embeddings", "sqlite", "thumbs", "proxy", "weights", "runtime", "extra"];
+      const bitratePresets = { h264: 12, hevc: 7, vp9: 7, av1: 5, prores: 140 };
+      const resolutionFactors = { hd: 0.5, fhd: 1, qhd: 1.75, uhd: 3 };
+      const modelPresets = { base: [768, 1.54], large: [1152, 4.58], clip: [512, 0.606] };
+      const events = { weather: 3, vehicles: 2, objects: 0.8, brief: 0.35, night: 2 };
+      const GB = 1e9;
+      const units = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+      const percentage = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
+      const integer = new Intl.NumberFormat();
+
+      function value(name) {
+        const field = fields[name];
+        return field.value !== "" && field.validity.valid ? field.valueAsNumber : NaN;
+      }
+
+      function formatSize(bytes) {
+        const binary = fields.units.value === "binary";
+        const scale = binary ? 1024 : 1000;
+        const labels = binary ? ["B", "KiB", "MiB", "GiB", "TiB"] : ["B", "kB", "MB", "GB", "TB"];
+        let index = 0;
+        while (bytes >= scale && index < labels.length - 1) {
+          bytes /= scale;
+          index++;
+        }
+        return units.format(bytes) + " " + labels[index];
+      }
+
+      function ratio(numerator, denominator) {
+        if (!fields[numerator].value || !fields[denominator].value) return "—";
+        const count = value(numerator);
+        const total = value(denominator);
+        return Number.isFinite(count) && Number.isFinite(total) && count <= total
+          ? percentage.format(count / total) : "Check counts";
+      }
+
+      function update() {
+        const mode = fields.mode.value;
+        root.querySelector('[data-when="duration"]').hidden = mode === "infer";
+        root.querySelector('[data-when="bitrate"]').hidden = mode === "size";
+        root.querySelector('[data-when="size"]').hidden = mode === "bitrate";
+        const proxyMode = fields.proxyMode.value;
+        const needsProxy = proxyMode === "all" || (proxyMode === "auto" && fields.format.value !== "h264");
+        fields.proxyRate.disabled = !needsProxy;
+
+        const fps = Math.min(value("fps"), value("cameraFps"));
+        const visible = value("visible");
+        outputs.coverage.textContent = Number.isFinite(fps * visible) ? percentage.format(Math.min(1, fps * visible)) : "—";
+        outputs.precision.textContent = ratio("relevant", "reviewed");
+        outputs.recall.textContent = ratio("found", "known");
+
+        const count = value("count");
+        const bitrate = value("bitrate") * 1e6 / 8;
+        const measuredSize = value("volume") * GB;
+        const duration = mode === "infer" ? measuredSize / bitrate : count * value("minutes") * 60;
+        const frames = count * Math.ceil(duration / count * fps);
+        const bytesPerEmbedding = value("dims") * Number(fields.bytes.value);
+        const original = mode === "bitrate" ? duration * bitrate : measuredSize;
+        const embeddings = frames * bytesPerEmbedding + count * 128;
+        const sqlite = frames * value("metadata") + count * 256 + 20 * 1024;
+        const thumbs = frames * value("thumb") * 1024;
+        const proxy = needsProxy ? duration * value("proxyRate") * 1e6 / 8 : 0;
+        const weights = value("modelSize") * GB;
+        const runtime = value("runtime") * GB;
+        const index = embeddings + sqlite + thumbs;
+        const extra = index + proxy + weights + runtime;
+        const total = original + extra;
+        const valid = Number.isFinite(total) && Number.isFinite(frames) && duration > 0;
+        outputs.error.hidden = valid;
+        const chart = root.querySelector('[data-chart="storage"]');
+        chart.hidden = !valid;
+        if (!valid) {
+          for (const name of storageOutputs) outputs[name].textContent = "—";
+          return;
+        }
+        for (const [name, bytes] of Object.entries({ total, index, original, embeddings, sqlite, thumbs, proxy, weights, runtime })) {
+          outputs[name].textContent = formatSize(bytes);
+        }
+        outputs.frames.textContent = integer.format(frames);
+        outputs.context.textContent = units.format(duration / 3600) + " hours of footage · " + integer.format(bytesPerEmbedding) + " bytes per embedding";
+        outputs.extra.textContent = formatSize(extra) + " added to originals · " + formatSize(index * 3600 / duration) + " of index per hour";
+        bars.original.style.flexGrow = String(original / total);
+        bars.index.style.flexGrow = String(index / total);
+        bars.extra.style.flexGrow = String((proxy + weights + runtime) / total);
+        chart.setAttribute("aria-label", "Original videos " + formatSize(original) + ", search index " + formatSize(index) + ", other files " + formatSize(proxy + weights + runtime));
+      }
+
+      root.addEventListener("input", event => {
+        if (event.target === fields.dims || event.target === fields.modelSize) fields.model.value = "custom";
+        if (event.target.tagName !== "SELECT") update();
+      });
+      root.addEventListener("change", event => {
+        if (event.target === fields.format || event.target === fields.resolution) {
+          const bitrate = bitratePresets[fields.format.value] * resolutionFactors[fields.resolution.value];
+          if (Number.isFinite(bitrate)) fields.bitrate.value = bitrate;
+        }
+        if (event.target === fields.model && modelPresets[fields.model.value]) {
+          [fields.dims.value, fields.modelSize.value] = modelPresets[fields.model.value];
+        }
+        if (event.target === fields.scene) fields.visible.value = events[fields.scene.value];
+        update();
+      });
+      update();
+    })();
+  </script>
+</section>
+  </main>
+</body>
+</html>

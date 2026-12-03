@@ -57,11 +57,11 @@ def download_videos():
 
     from .media import probe
 
-    manifest = json.loads(SOURCES.read_text())
+    manifest = json.loads(SOURCES.read_text(encoding="utf-8"))
     folder = VIDEOS / "demo"
     folder.mkdir(parents=True, exist_ok=True)
     timeout = httpx.Timeout(90, connect=25)
-    user_agent = "DriveSearch/1.0 (local semantic video search, Wikimedia Commons demo media)"
+    user_agent = "DriveSearch/1.0 (https://github.com/drivesearch/drivesearch; drivesearch@example.org) python-httpx/0.28.1"
 
     with httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": user_agent}) as client:
         for index, item in enumerate(manifest, 1):
@@ -128,7 +128,7 @@ def verify_app(store, encoder, demo=False):
     if original["frames"] == 0:
         raise RuntimeError("Index the video library before verification.")
     if demo:
-        expected = {"demo/" + item["filename"] for item in json.loads(SOURCES.read_text())}
+        expected = {"demo/" + item["filename"] for item in json.loads(SOURCES.read_text(encoding="utf-8"))}
         missing = expected - store.rows().keys()
         if missing:
             raise RuntimeError("Demo clips missing from the index: " + ", ".join(sorted(missing)))
@@ -194,7 +194,7 @@ def benchmark(store, encoder, indexing, iterations):
         "warm_text_encoder_ms": measure("encode_ms"), "warm_exact_scan_and_merge_ms": measure("search_ms"),
     }
     destination = DATA / "benchmark.json"
-    with tempfile.NamedTemporaryFile(mode="w", dir=DATA, delete=False) as file:
+    with tempfile.NamedTemporaryFile(mode="w", dir=DATA, delete=False, encoding="utf-8") as file:
         json.dump(report, file, indent=2)
         file.write("\n")
         temporary = file.name
@@ -220,7 +220,7 @@ def main():
     bench.add_argument("--reindex", action="store_true")
     bench.add_argument("--fps", type=float, default=DEFAULT_FPS)
     for command in (index, verify, bench):
-        command.add_argument("--device", choices=["auto", "mps", "cpu"],
+        command.add_argument("--device", choices=["auto", "mps", "cuda", "cpu"],
                              default=os.environ.get("DRIVESEARCH_DEVICE", "auto"))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -248,7 +248,7 @@ def main():
         previous = store.read_progress()
         outcome = index_library(store, encoder, args.fps, args.batch_size, args.force, progress_reporter())
         if outcome["state"] == "finished" and outcome["indexed"]:
-            (store.root / "last-successful-index.json").write_text(json.dumps(outcome))
+            (store.root / "last-successful-index.json").write_text(json.dumps(outcome), encoding="utf-8")
         print(json.dumps(outcome, indent=2))
         return 0 if outcome["state"] == "finished" else 1
     if args.action == "verify":
@@ -266,7 +266,7 @@ def main():
             benchmark(scratch, Encoder(args.device), result, args.iterations)
     else:
         last_index = store.root / "last-successful-index.json"
-        report = json.loads(last_index.read_text()) if last_index.is_file() else store.read_progress()
+        report = json.loads(last_index.read_text(encoding="utf-8")) if last_index.is_file() else store.read_progress()
         benchmark(store, encoder, report, args.iterations)
     return 0
 

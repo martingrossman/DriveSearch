@@ -1,11 +1,69 @@
 from __future__ import annotations
 
-import fcntl
 import json
 import shutil
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+if fcntl is None:
+    import ctypes
+    import ctypes.wintypes
+    import msvcrt
+
+    _LOCKFILE_FAIL_IMMEDIATELY = 0x00000001
+    _LOCKFILE_EXCLUSIVE_LOCK = 0x00000002
+
+    class _OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.wintypes.LPVOID),
+            ("InternalHigh", ctypes.wintypes.LPVOID),
+            ("Offset", ctypes.wintypes.DWORD),
+            ("OffsetHigh", ctypes.wintypes.DWORD),
+            ("hEvent", ctypes.wintypes.HANDLE),
+        ]
+
+    def _file_lock(handle, shared=False, blocking=True):
+        flags = 0 if shared else _LOCKFILE_EXCLUSIVE_LOCK
+        if not blocking:
+            flags |= _LOCKFILE_FAIL_IMMEDIATELY
+        ov = _OVERLAPPED()
+        osfhandle = msvcrt.get_osfhandle(handle.fileno())
+        res = ctypes.windll.kernel32.LockFileEx(
+            osfhandle, flags, 0, 0, 1, ctypes.byref(ov)
+        )
+        if not res:
+            err = ctypes.GetLastError()
+            if not blocking and err in (33, 167):
+                raise BlockingIOError("Resource temporarily unavailable")
+            raise OSError(f"LockFileEx failed with error {err}")
+
+    def _file_unlock(handle):
+        try:
+            ov = _OVERLAPPED()
+            osfhandle = msvcrt.get_osfhandle(handle.fileno())
+            ctypes.windll.kernel32.UnlockFileEx(
+                osfhandle, 0, 0, 1, ctypes.byref(ov)
+            )
+        except OSError:
+            pass
+else:
+    def _file_lock(handle, shared=False, blocking=True):
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        if not blocking:
+            mode |= fcntl.LOCK_NB
+        fcntl.flock(handle, mode)
+
+    def _file_unlock(handle):
+        try:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+        except OSError:
+            pass
 
 from .config import INDEX, VIDEOS
 
@@ -60,12 +118,12 @@ class Store:
 
     @contextmanager
     def lock(self, name, shared=False, blocking=True):
-        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
-        if not blocking:
-            mode |= fcntl.LOCK_NB
         with (self.root / f"{name}.lock").open("a+b") as handle:
-            fcntl.flock(handle, mode)
-            yield
+            _file_lock(handle, shared=shared, blocking=blocking)
+            try:
+                yield
+            finally:
+                _file_unlock(handle)
 
     def rows(self):
         with self.connect() as db:
@@ -144,18 +202,18 @@ class Store:
 
     def save_progress(self, progress):
         temp = self.progress.with_suffix(".tmp")
-        temp.write_text(json.dumps(progress))
+        temp.write_text(json.dumps(progress), encoding="utf-8")
         temp.replace(self.progress)
 
     def read_progress(self):
         if not self.progress.exists():
             return {"state": "idle"}
-        progress = json.loads(self.progress.read_text())
+        progress = json.loads(self.progress.read_text(encoding="utf-8"))
         if progress["state"] == "running":
             try:
                 with self.lock("index", blocking=False):
                     # Read again in case a worker finished between read and lock acquisition.
-                    progress = json.loads(self.progress.read_text())
+                    progress = json.loads(self.progress.read_text(encoding="utf-8"))
                     if progress["state"] == "running":
                         progress["state"] = "interrupted"
             except BlockingIOError:
