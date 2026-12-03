@@ -18,7 +18,7 @@ For later use, run `./start.sh`. The app binds to IPv4 loopback on port 8765. Se
 
 ## Find a moment
 
-Try **Foggy road with cars**, **Cars in heavy snowfall**, or **A pedestrian crossing the street**. Click a result to play the video from its highest-scoring frame. Each result shows both the representative timestamp and the range of adjacent matching frames. The score is a cosine similarity on a −1 to 1 scale.
+Try **Clear**, **Sunny**, **Foggy**, **Snow**, **Rain**, or a description such as **A pedestrian crossing the street**. Click a result to play the video from its highest-scoring frame. Each result shows both the representative timestamp and the range of adjacent matching frames. The score is a cosine similarity on a −1 to 1 scale.
 
 To index your own footage, copy it into `data/videos/` and click **Manage index → Index videos**. Subfolders work. The sampling rate can be set from 0.1 to 10 FPS. The default is 1 FPS. Unchanged videos are skipped. A new timestamp, file size, model revision, or sampling rate triggers reindexing. Removing a source removes its index entry during the next indexing run. A failed replacement retains the previous index entry until a successful reindex.
 
@@ -44,7 +44,7 @@ Open the [interactive storage calculator](http://127.0.0.1:8765/static/storage-c
 
 The embedding payload is 1,536 bytes per frame, about 5.27 MiB per hour at 1 FPS, before SQLite, thumbnails, or playback copies. At search time, vectors are cast to Float32 and compared against normalized text embeddings with exact cosine similarity, including their norms after Float16 quantization. Consecutive samples close enough in time merge into one segment. By default, the search shows segments within 0.045 cosine of the best eligible frame.
 
-Explicit sunny-weather queries require visual evidence of sunshine and a lead over competing weather descriptions. Short queries such as **sunny** rank by the strongest sunshine phrase. Queries that also specify vehicles, road types, or other details rank the eligible frames by the full query. This check can return an empty result when the evidence is weak.
+Weather queries for clear skies, sunshine, fog, snow, and rain compare visual evidence against competing conditions. Short queries rank by the strongest matching weather description. Queries that include other details rank the eligible frames by the full description. Weak matches can yield an empty result. **Snow** includes snowfall and snow on the ground.
 
 Frames are encoded on MPS with Float16 model weights and normalized in Float32 before storage. On Macs with MPS, the launcher selects MPS. Set `DRIVESEARCH_DEVICE=cpu` to run a CPU comparison. Unsupported MPS operations can use PyTorch's CPU fallback. Files in other video formats are decoded locally and served through an H.264 playback copy to support browser seeking. Search uses only image and text embeddings. Audio, filenames, source descriptions, and annotations play no role in ranking.
 

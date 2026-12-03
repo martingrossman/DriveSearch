@@ -2,7 +2,8 @@ import unittest
 
 import numpy as np
 
-from drivesearch.search import OTHER_WEATHER, SUN_REFERENCE, cosine, merge, sunny_scores, wants_sunshine
+from drivesearch.search import cosine, merge
+from drivesearch.weather import REFERENCES, RULES, weather_intent, weather_prompts, weather_scores
 
 
 class SearchTest(unittest.TestCase):
@@ -24,21 +25,36 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(list(merge(scores, timestamps, 1, .30)), [(1, 2, 2), (4, 5, 4), (6, 6, 6)])
         self.assertEqual(list(merge(scores, timestamps, 1, .99)), [])
 
-    def test_sunshine_filter_rejects_competing_weather_and_weak_frames(self):
-        sunshine = [1, 0, 0]
-        rain = [0, 1, 0]
-        context = [0, 0, 1]
-        prompts = np.array([sunshine] * len(SUN_REFERENCE) + [rain] * len(OTHER_WEATHER) + [context])
-        frames = np.array([[0.8, 0, 0.6], [0.6, 0.8, 0], [0.01, -1, 0]], dtype=np.float16)
-        narrow = sunny_scores(frames, prompts[:-1], sunny_only=True)
-        detailed = sunny_scores(frames, prompts, sunny_only=False)
-        self.assertAlmostEqual(narrow[0], 0.8, places=3)
-        self.assertAlmostEqual(detailed[0], 0.6, places=3)
-        self.assertTrue(np.isneginf(narrow[1:]).all())
-        self.assertTrue(np.isneginf(detailed[1:]).all())
+    def test_weather_filters_reject_competing_conditions_and_weak_frames(self):
+        for condition, rule in RULES.items():
+            with self.subTest(condition=condition):
+                references = weather_prompts(condition)
+                num_positives = len(REFERENCES[condition])
+                scores = np.full((4, len(references) + 1), -0.02, dtype=np.float32)
+                scores[:, 0] = [0.16, 0.17, rule.minimum - .01, 0.16]
+                scores[:, num_positives] = [0.10, 0.18, -0.07, 0.16 - rule.margin / 2]
+                scores[:, -1] = [0.12, 0.30, 0.30, 0.30]
+                standalone = weather_scores(scores[:, :-1], condition, standalone=True)
+                detailed = weather_scores(scores, condition, standalone=False)
+                self.assertAlmostEqual(standalone[0], 0.16)
+                self.assertAlmostEqual(detailed[0], 0.12)
+                self.assertTrue(np.isneginf(standalone[1:]).all())
+                self.assertTrue(np.isneginf(detailed[1:]).all())
 
-    def test_sunshine_filter_requires_positive_weather_intent(self):
-        for query in ("Sunny", "clear skies", "a sunny road with a cyclist", "sunshine after rain"):
-            self.assertTrue(wants_sunshine(query), query)
-        for query in ("not sunny", "cloudy or sunny", "sunny or overcast", "rain", "clear road"):
-            self.assertFalse(wants_sunshine(query), query)
+    def test_weather_intent_distinguishes_conditions_and_context(self):
+        for query, expected in {
+            "Clear?": ("clear", True),
+            "clear skies": ("clear", True),
+            "Sunny": ("sunny", True),
+            "suyyn": ("sunny", True),
+            "foggy": ("fog", True),
+            "snow": ("snow", True),
+            "rain": ("rain", True),
+            "foggy road with cars": ("fog", False),
+            "sunny road with no rain": ("sunny", False),
+            "cars in heavy snowfall": ("snow", False),
+            "rain through the windshield": ("rain", False),
+        }.items():
+            self.assertEqual(weather_intent(query), expected, query)
+        for query in ("not sunny", "cloudy or sunny", "sunny or overcast", "snow or rain", "fog lights", "clear road"):
+            self.assertEqual(weather_intent(query), (None, False), query)
