@@ -1,79 +1,201 @@
-# DriveSearch Algorithms & Mathematical Foundations
+# DriveSearch Algorithms & Architecture Reference
 
-DriveSearch is an offline, zero-network semantic video search engine designed for local footage and dashcam archives. It requires no external APIs, cloud services, pre-existing metadata, audio tracks, or filenames during inference. 
+DriveSearch is an offline, zero-network semantic video search engine designed for local driving footage, dashcam archives, and autonomous vehicle logs. It operates completely locally without cloud APIs, pre-existing annotations, audio transcripts, or filenames.
 
-This document provides a comprehensive mathematical, algorithmic, and architectural specification of the entire system as implemented in `drivesearch/`.
+This document serves as the master technical specification for DriveSearch. It is organized into three parts:
+- **[Part A: Introduction & Functional Overview](#part-a-introduction--functional-overview)**: Purpose, operational philosophy, and end-to-end functionality.
+- **[Part B: Architectural Overview & File Map](#part-b-architectural-overview--file-map)**: Module responsibilities, codebase map, directory layout, and component interactions.
+- **[Part C: In-Depth Algorithmic & Mathematical Specifications](#part-c-in-depth-algorithmic--mathematical-specifications)**: Exact mathematical formulations, state machines, pseudocode, and benchmark measurements.
 
 ---
 
 ## Table of Contents
 
-1. [System Architecture & Dataflow](#1-system-architecture--dataflow)
-2. [Model Foundations: Google SigLIP 2 vs. Standard CLIP](#2-model-foundations-google-siglip-2-vs-standard-clip)
-3. [Algorithm 1: Video Container Decoding & Deterministic Sampling](#3-algorithm-1-video-container-decoding--deterministic-sampling)
-4. [Algorithm 2: Image Transformation, SAR Correction & Rotation](#4-algorithm-2-image-transformation-sar-correction--rotation)
-5. [Algorithm 3: Feature Projection & Float16 Quantization](#5-algorithm-3-feature-projection--float16-quantization)
-6. [Algorithm 4: Quantization-Compensated Blocked Cosine Scanning](#6-algorithm-4-quantization-compensated-blocked-cosine-scanning)
-7. [Algorithm 5: Competing Hypothesis Weather Disambiguation](#7-algorithm-5-competing-hypothesis-weather-disambiguation)
-8. [Algorithm 6: Dynamic Thresholding & Temporal Segment Clustering](#8-algorithm-6-dynamic-thresholding--temporal-segment-clustering)
-9. [Algorithm 7: Browser H.264 Proxy Generation & HTTP 206 Streaming](#9-algorithm-7-browser-h264-proxy-generation--http-206-streaming)
-10. [Algorithm 8: Advisory Locking, Atomic Publication & Orphan Pruning](#10-algorithm-8-advisory-locking-atomic-publication--orphan-pruning)
-11. [Storage Calculator & Capacity Planning Mathematics](#11-storage-calculator--capacity-planning-mathematics)
-12. [Numerical Query Walkthrough](#12-numerical-query-walkthrough)
-13. [Computational Complexity & Empirical Benchmarks](#13-computational-complexity--empirical-benchmarks)
+- [Part A: Introduction & Functional Overview](#part-a-introduction--functional-overview)
+  - [1. Motivation & Problem Statement](#1-motivation--problem-statement)
+  - [2. Core Design Principles](#2-core-design-principles)
+  - [3. High-Level Functional Lifecycle](#3-high-level-functional-lifecycle)
+- [Part B: Architectural Overview & File Map](#part-b-architectural-overview--file-map)
+  - [4. Codebase Module Map](#4-codebase-module-map)
+  - [5. Component Interaction Flowchart](#5-component-interaction-flowchart)
+  - [6. On-Disk Directory Layout & Data Artifacts](#6-on-disk-directory-layout--data-artifacts)
+- [Part C: In-Depth Algorithmic & Mathematical Specifications](#part-c-in-depth-algorithmic--mathematical-specifications)
+  - [7. Model Foundations: Google SigLIP 2 vs. Standard CLIP](#7-model-foundations-google-siglip-2-vs-standard-clip)
+  - [8. Algorithm 1: Video Container Decoding & Deterministic Sampling](#8-algorithm-1-video-container-decoding--deterministic-sampling)
+  - [9. Algorithm 2: Image Transformation, SAR Correction & Rotation](#9-algorithm-2-image-transformation-sar-correction--rotation)
+  - [10. Algorithm 3: Feature Projection & Float16 Quantization](#10-algorithm-3-feature-projection--float16-quantization)
+  - [11. Algorithm 4: Quantization-Compensated Blocked Cosine Scanning](#11-algorithm-4-quantization-compensated-blocked-cosine-scanning)
+  - [12. Algorithm 5: Competing Hypothesis Weather Disambiguation](#12-algorithm-5-competing-hypothesis-weather-disambiguation)
+  - [13. Algorithm 6: Dynamic Cutoff & Temporal Segment Clustering](#13-algorithm-6-dynamic-cutoff--temporal-segment-clustering)
+  - [14. Algorithm 7: Browser H.264 Proxy Generation & HTTP 206 Streaming](#14-algorithm-7-browser-h264-proxy-generation--http-206-streaming)
+  - [15. Algorithm 8: Advisory Locking, Atomic Publication & Orphan Pruning](#15-algorithm-8-advisory-locking-atomic-publication--orphan-pruning)
+  - [16. Storage Calculator & Capacity Planning Mathematics](#16-storage-calculator--capacity-planning-mathematics)
+  - [17. Numerical Query Walkthrough](#17-numerical-query-walkthrough)
+  - [18. Computational Complexity & Empirical Benchmarks](#18-computational-complexity--empirical-benchmarks)
+  - [19. Summary of Algorithmic Invariants](#19-summary-of-algorithmic-invariants)
 
 ---
 
-## 1. System Architecture & Dataflow
+# Part A: Introduction & Functional Overview
+
+## 1. Motivation & Problem Statement
+
+Driving video archives present unique information retrieval challenges:
+1. **Lack of Text Metadata**: Dashcam and vehicle telemetry video files contain no speech tracks, OCR tags, or descriptive titles—often named merely by timestamp (e.g., `2026_12_03_114502.mp4`).
+2. **Massive Redundancy**: A one-hour 1080p drive generates over $100,000$ video frames, of which $99\%$ depict stationary highways or uniform asphalt. Standard frame-by-frame indexing is computationally wasteful.
+3. **Multimodal Visual Ambiguity**: Surface reflections, wet pavement glare, streetlights at night, and overcast gray skies frequently trigger catastrophic false positives in standard vision-language models (e.g., mistaking bright headlights for direct sunshine, or gray daytime overcast for dense fog).
+4. **Bandwidth and Privacy Constraints**: Automotive footage frequently captures identifiable license plates, pedestrians, and locations. Uploading multi-gigabyte video archives to cloud perception APIs is privacy-invasive and bandwidth-prohibitive.
+
+**DriveSearch** solves these problems by running entirely on local consumer hardware (Apple Silicon MPS or NVIDIA CUDA GPUs). It indexes footage at deterministic time intervals, quantizes visual representations into half-precision feature shards, applies hypothesis-testing to resolve visual ambiguities, and serves instantaneous browser playback with zero-delay seeking.
+
+---
+
+## 2. Core Design Principles
+
+- **Zero-Network Isolation**: Once model weights (`google/siglip2-base-patch16-224`) and demo media are downloaded, DriveSearch never initiates outbound network connections. All inference, database storage, and web presentation run strictly on loopback (`127.0.0.1`).
+- **Deterministic Sampling**: The timestamp and byte sequence of sampled video frames are mathematically invariant across CPU architectures, GPU backends, and container formats. Re-indexing produces identical vectors.
+- **100% Search Recall (No Approximate Graphs)**: DriveSearch rejects lossy approximate nearest neighbor (ANN) graphs (e.g., HNSW, IVF) in favor of **exact blocked cosine similarity scans** over memory-mapped Float16 matrices. On modern hardware, scanning tens of thousands of vectors takes under $50\text{ ms}$, eliminating index build times and guaranteeing zero recall drop.
+- **Hypothesis-Gated Disambiguation**: Weather and environmental conditions are verified against competing negative distractors using calibrated similarity floors and margins before qualifying for search ranking.
+- **Fault-Tolerant Atomic Storage**: Shard generation occurs in isolated UUID directories. Commit operations use SQLite WAL transactions bounded by OS-level advisory locks. Aborted workers leave no corrupted database records or orphaned disk files.
+
+---
+
+## 3. High-Level Functional Lifecycle
+
+```mermaid
+flowchart LR
+    A["1. Place Video in data/videos/"] --> B["2. Discover & Index (1 FPS)"]
+    B --> C["3. Extract Frames & Embed (SigLIP 2)"]
+    C --> D["4. Transcode Proxy (if needed) & Publish"]
+    D --> E["5. Web / API Search Query"]
+    E --> F["6. Exact Scan & Hypothesis Filter"]
+    F --> G["7. Temporal Cluster to Event Segments"]
+    G --> H["8. Instant Playback via HTTP 206"]
+```
+
+1. **Ingestion**: The user places raw video files (`.mp4`, `.webm`, `.mov`, `.mkv`) into `data/videos/`. Subdirectories are fully supported.
+2. **Discovery & Change Detection**: DriveSearch inspects container size, modification timestamp, requested FPS, and model revision. Files already indexed with identical signatures are skipped in milliseconds.
+3. **Frame Extraction & Embedding**: PyAV decodes the container sequentially. The system selects the exact frame at each sampling boundary (default 1 frame per second), corrects aspect ratio/rotation, saves a 384px thumbnail, and passes batched frames through Google SigLIP 2 on GPU.
+4. **Quantization & Storage**: 768-dimensional visual vectors are normalized in Float32, cast to Float16, and serialized to `embeddings.npy` (1,536 bytes/frame).
+5. **Playback Preparation**: If the video is not directly streamable by HTML5 browsers (e.g., WebM, VP9, or non-baseline audio/video codecs), an H.264 MP4 copy with `+faststart` metadata relocation is generated.
+6. **Query & Scoring**: Users submit text phrases (e.g., `"A truck on a highway"`, `"heavy snowfall"`, `"clear skies"`). The text is embedded via SigLIP 2, compared against all memory-mapped shards using Float32 SIMD matrix operations, and filtered via weather hypothesis gates.
+7. **Temporal Clustering**: Consecutive frames with similarities above an adaptive threshold ($\max - 0.045$) are merged into cohesive event segments, reporting start time, end time, and peak representative frame.
+8. **Interactive Playback**: Clicking a result instantly streams the video from its peak timestamp using byte-range requests (`HTTP 206 Partial Content`).
+
+---
+
+# Part B: Architectural Overview & File Map
+
+## 4. Codebase Module Map
+
+The entire backend and frontend of DriveSearch is organized cleanly inside `drivesearch/`:
+
+| File Path | Role | Key Functions & Classes | Algorithmic Responsibilities |
+|:---|:---|:---|:---|
+| **`drivesearch/config.py`** | System Configuration | `ROOT`, `DATA`, `MODEL_KEY`, `DIM`, `DEFAULT_FPS` | Defines paths, model identifiers, dimensions ($D=768$), and sampling boundaries. |
+| **`drivesearch/media.py`** | Video & Audio Decoding | `probe()`, `frames()`, `make_proxy()` | Demuxes video containers via PyAV, computes PTS timebases, steps frame boundaries, corrects SAR/rotation, and transcodes H.264 faststart proxies. |
+| **`drivesearch/encoder.py`** | Multimodal Inference | `Encoder`, `_packed()` | Thread-safe SigLIP 2 wrapper. Manages MPS/CUDA/CPU device selection, FP16 execution, eager attention ViT-B vision encoder, and SentencePiece text tokenizer. |
+| **`drivesearch/indexer.py`** | Pipeline Orchestrator | `discover()`, `index_video()`, `index_library()` | Traverses files, detects signature changes, coordinates image batching, emits real-time progress callbacks, and delegates publication. |
+| **`drivesearch/store.py`** | Persistence & Concurrency | `Store`, `_file_lock()`, `_file_unlock()` | Implements cross-platform advisory file locks (`assets.lock`, `index.lock`), SQLite WAL relational schema, atomic shard publication, and orphan garbage collection. |
+| **`drivesearch/weather.py`** | Hypothesis Testing | `weather_intent()`, `weather_prompts()`, `weather_scores()` | Parses query intent using regex, generates positive vs. competing alternative prompt matrices, and gates visual evidence by calibrated floors and margins. |
+| **`drivesearch/search.py`** | Search & Clustering Engine | `cosine()`, `merge()`, `search()` | Memory-mapped Float16 vector loader, blocked 8,192-row SIMD einsum cosine scanner, dynamic library-wide thresholding, and contiguous temporal merging. |
+| **`drivesearch/web.py`** | REST API & Web Server | `create_app()`, `MediaResponse` | FastAPI loopback server, asynchronous background indexing worker thread pool, HTTP 206 byte-range streaming, and static SPA asset routing. |
+| **`drivesearch/__main__.py`** | Command-Line Interface | `download_model()`, `download_videos()`, `verify_app()`, `benchmark()` | CLI entrypoints for downloading assets, indexing libraries, running empirical benchmarks, and executing automated verification suites. |
+| **`drivesearch/static/`** | Web Frontend | `app.js`, `index.html`, `style.css`, `storage-calculator.html` | Pure Vanilla JavaScript / CSS Single Page Application (SPA). Zero external frameworks, responsive dark/light theme, live progress bar, and storage sizing calculator. |
+
+---
+
+## 5. Component Interaction Flowchart
 
 ```mermaid
 flowchart TD
-    subgraph Ingestion ["1. Video Ingestion & Decoding (media.py)"]
-        Raw["Raw Video (data/videos/)"] --> Probe["av.open() Container Probe"]
-        Probe --> PTS["Timebase & Origin Calculation"]
-        PTS --> Step["Sampling Boundary Step (1/fps)"]
-        Step --> SAR["SAR & EXIF Rotation Normalization"]
-        SAR --> Thumb["JPEG Thumbnail (384px, q=78)"]
-        SAR --> PyTorchBatch["PyTorch Image Batch (224x224)"]
+    subgraph CLI_Web ["Control Interfaces"]
+        CLI["CLI Commands (__main__.py)"]
+        Browser["Browser UI (app.js)"]
+        API["FastAPI Web Layer (web.py)"]
     end
 
-    subgraph FeaturePipeline ["2. Embedding & Sharding (encoder.py, store.py)"]
-        PyTorchBatch --> VisionTransformer["SigLIP 2 ViT-B/16 Vision Encoder"]
-        VisionTransformer --> L2Norm["Float32 L2 Normalization"]
-        L2Norm --> CastFP16["Quantize to IEEE 754 Float16"]
-        CastFP16 --> NpySave["Write embeddings.npy (N x 768)"]
-        Probe --> CodecCheck{"Direct Playback?<br/>H.264 + AAC in MP4"}
-        CodecCheck -- "No" --> FFmpegProxy["FFmpeg libx264 faststart transcode"]
-        CodecCheck -- "Yes" --> SourceLink["Direct Source Reference"]
-        FFmpegProxy --> PlaybackFile["playback.mp4"]
-        NpySave & Thumb & PlaybackFile --> AtomicPub["Atomic Shard Publication (assets.lock + SQLite WAL)"]
+    subgraph Coordination ["Concurrency & Locks (store.py)"]
+        IndexLock["index.lock (Exclusive: Indexer)"]
+        AssetsLock["assets.lock (Exclusive: Pub, Shared: Search/Stream)"]
+        Progress["data/index/progress.json"]
     end
 
-    subgraph QueryPipeline ["3. Search & Hypothesis Verification (search.py, weather.py)"]
-        UserQuery["Query String"] --> RegexIntent["Weather Intent Regex Classifier"]
-        RegexIntent -- "Standard Query" --> SingleText["SigLIP 2 Text Encoder (1, 768)"]
-        RegexIntent -- "Weather Intent" --> MultiText["SigLIP 2 Batch Text Encoder (K, 768)"]
-        SingleText & MultiText --> MMapScan["Memory-Mapped Exact Cosine Similarity"]
-        NpySave -.-> MMapScan
-        MMapScan --> BlockEinsum["Blocked Einsum (8,192 rows) with Norm Correction"]
-        BlockEinsum --> MarginFilter{"Weather Active?"}
-        MarginFilter -- "Yes" --> HypGate["Hypothesis Floor & Margin Gating"]
-        MarginFilter -- "No" --> RawSim["Raw Cosine Similarity"]
-        HypGate & RawSim --> Cutoff["Dynamic Cutoff Filter: Top - 0.045"]
-        Cutoff --> TempCluster["Temporal Cluster & Peak Tracking"]
-        TempCluster --> HitSegments["Ranked Event Hits (Start, End, Peak Time)"]
+    subgraph CoreEngine ["Algorithmic Engine"]
+        Media["Media Decoder (media.py)"]
+        Enc["Encoder (encoder.py)"]
+        Idx["Indexer (indexer.py)"]
+        Weath["Weather Rules (weather.py)"]
+        Srch["Vector Search (search.py)"]
     end
+
+    subgraph StorageLayout ["Persistence Layer"]
+        DB[("metadata.sqlite3 (WAL)")]
+        Shards["data/index/shards/<UUID>/<br/>• embeddings.npy (FP16)<br/>• *.jpg (384px thumbs)<br/>• playback.mp4 (H.264 proxy)"]
+        Videos["data/videos/"]
+        ModelWeights["data/model/"]
+    end
+
+    CLI --> Idx & Srch
+    Browser <--> API
+    API --> Idx & Srch
+    API -.-> AssetsLock
+    Idx -.-> IndexLock & AssetsLock
+    Idx --> Media & Enc
+    Media --> Videos
+    Enc --> ModelWeights
+    Idx --> Shards & DB
+    Idx --> Progress
+    Srch --> Weath & Enc
+    Srch --> DB
+    Srch -.-> Shards
 ```
 
 ---
 
-## 2. Model Foundations: Google SigLIP 2 vs. Standard CLIP
+## 6. On-Disk Directory Layout & Data Artifacts
+
+DriveSearch decouples vector arrays, thumbnails, and metadata into per-video isolated shards:
+
+```
+DriveSearch/
+├── data/
+│   ├── model/                          # SigLIP 2 safetensors & tokenizer (~1.5 GB)
+│   │   ├── config.json
+│   │   ├── model.safetensors
+│   │   ├── tokenizer.json
+│   │   └── ...
+│   ├── videos/                         # User footage or demo clips
+│   │   └── demo/
+│   │       ├── 01-foggy-ljubljana.webm
+│   │       └── ...
+│   └── index/                          # Search index data
+│       ├── metadata.sqlite3            # SQLite database (videos and frames tables)
+│       ├── metadata.sqlite3-wal        # Write-Ahead Log
+│       ├── assets.lock                 # Advisory lock for asset reads/writes
+│       ├── index.lock                  # Advisory lock for indexing concurrency
+│       ├── progress.json               # Real-time worker state machine
+│       ├── last-successful-index.json  # Manifest of previous successful run
+│       └── shards/                     # Sharded storage directories
+│           └── <32-char-hex-uuid>/     # Unique shard for each indexed video
+│               ├── embeddings.npy      # Float16 array, shape (N, 768), normalized
+│               ├── 0.jpg, 1.jpg, ...   # 384px JPEG thumbnails (quality 78)
+│               └── playback.mp4        # Faststart H.264 proxy (if source not browser-native)
+```
+
+---
+
+# Part C: In-Depth Algorithmic & Mathematical Specifications
+
+---
+
+## 7. Model Foundations: Google SigLIP 2 vs. Standard CLIP
 
 **Source**: `drivesearch/config.py`, `drivesearch/encoder.py`
 
 DriveSearch employs **Google SigLIP 2 Base** (`google/siglip2-base-patch16-224`, 768-dimensional embedding space, 86M vision parameters, 150M total parameters).
 
-### 2.1 The Sigmoid Loss Formulation
+### 7.1 The Sigmoid Loss Formulation
 Conventional vision-language models (e.g., OpenAI CLIP) utilize a cross-entropy loss normalized over all elements in a mini-batch via softmax (InfoNCE):
 
 $$\mathcal{L}_{\text{CLIP}} = -\frac{1}{B}\sum_{i=1}^B \log \frac{\exp\left(\tau \cdot \mathbf{x}_i^\top \mathbf{y}_i\right)}{\sum_{j=1}^B \exp\left(\tau \cdot \mathbf{x}_i^\top \mathbf{y}_j\right)}$$
@@ -90,20 +212,20 @@ where $\sigma(z) = \frac{1}{1 + e^{-z}}$, $t$ is a learned temperature, and $b$ 
 1. **Calibrated Absolute Probabilities**: Sigmoid loss treats each image-text pair as an independent binary classification task. As a consequence, cosine scores have calibrated physical meaning, allowing DriveSearch to enforce **static similarity floors** (e.g., $\theta_{\text{floor}} = 0.105$) and **fixed hypothesis margins** (e.g., $\Delta_{\text{margin}} = 0.020$) across diverse video libraries.
 2. **Fine-Grained Semantic Discriminability**: Road artifacts, raindrops, and windshield wiper blades produce subtle embedding shifts that are overwhelmed by softmax batch competition but accurately isolated by SigLIP 2's uncoupled sigmoid loss.
 
-### 2.2 Tokenizer & Text Projection
+### 7.2 Tokenizer & Text Projection
 - **Vocabulary**: SentencePiece multilingual vocabulary ($256,000$ tokens).
 - **Sequence Length**: Fixed length $L = 64$ with max-length zero-padding and truncation.
 - **Pooling**: Layer-normalized pooled text output projected to unit sphere $\mathbb{S}^{767} \subset \mathbb{R}^{768}$.
 
 ---
 
-## 3. Algorithm 1: Video Container Decoding & Deterministic Sampling
+## 8. Algorithm 1: Video Container Decoding & Deterministic Sampling
 
 **Source**: `drivesearch/media.py` (`probe()`, `frames()`)
 
 Video indexing must be completely deterministic: indexing a file multiple times, across different machines or frame rates, must extract the exact same frames and timestamps.
 
-### 3.1 Container vs. Stream Timebase Resolution
+### 8.1 Container vs. Stream Timebase Resolution
 Video containers represent time using discrete rational fractions $\frac{\text{num}}{\text{den}}$:
 - **PyAV Container Timebase**: Fixed at $\frac{1}{1,000,000}$ (microseconds) via `av.time_base`.
 - **Stream Timebase**: Defined per codec track (e.g., $\frac{1}{90,000}$ for MPEG-TS, $\frac{1}{1,000}$ for WebM/Matroska, $\frac{1}{24,000}$ for MP4).
@@ -136,7 +258,7 @@ sequenceDiagram
     end
 ```
 
-### 3.2 Floating-Point Boundary Stepping
+### 8.2 Floating-Point Boundary Stepping
 Let $f$ be the sampling rate in frames per second ($\text{MIN\_FPS} = 0.1 \le f \le 10.0 = \text{MAX\_FPS}$). Let $\epsilon = 10^{-6}$ (1 microsecond tolerance).
 
 1. Initialize boundary counter: $k \leftarrow 0$.
@@ -152,7 +274,7 @@ This avoids cumulative floating-point roundoff errors and ensures identical fram
 
 ---
 
-## 4. Algorithm 2: Image Transformation, SAR Correction & Rotation
+## 9. Algorithm 2: Image Transformation, SAR Correction & Rotation
 
 **Source**: `drivesearch/media.py` (`frames()`)
 
@@ -160,7 +282,7 @@ Dashcam and mobile phone cameras frequently embed non-standard geometries:
 1. **Non-Square Pixels (Sample Aspect Ratio $\text{SAR} \neq 1$)**: High-efficiency vehicle cameras often compress $1920\times 1080$ scenes into $1440\times 1080$ storage arrays.
 2. **Display Matrix Rotation**: Smartphones and inverted dashcam mounts record video right-side-up via EXIF rotation metadata ($90^\circ, 180^\circ, 270^\circ$).
 
-### 4.1 Normalization Pipeline
+### 9.1 Normalization Pipeline
 Let $(W_{\text{raw}}, H_{\text{raw}})$ be the decoded pixel dimensions.
 
 1. **Calculate Anamorphic Display Width**:
@@ -182,11 +304,11 @@ Let $(W_{\text{raw}}, H_{\text{raw}})$ be the decoded pixel dimensions.
 
 ---
 
-## 5. Algorithm 3: Feature Projection & Float16 Quantization
+## 10. Algorithm 3: Feature Projection & Float16 Quantization
 
 **Source**: `drivesearch/encoder.py` (`Encoder`), `drivesearch/indexer.py` (`index_video()`)
 
-### 5.1 Vision Encoder Inference
+### 10.1 Vision Encoder Inference
 Frames are batched in groups of $B$ (default $B = 24$). Given image batch $\mathbf{X} \in \mathbb{R}^{B \times 3 \times 224 \times 224}$:
 
 $$\mathbf{Z}_{\text{proj}} = \text{SigLIP2VisionModel}(\mathbf{X}) \in \mathbb{R}^{B \times 768}$$
@@ -197,7 +319,7 @@ $$\mathbf{u}_i = \frac{\mathbf{z}_i}{\|\mathbf{z}_i\|_2} = \frac{\mathbf{z}_i}{\
 
 where $\mathbf{u}_i \in \mathbb{S}^{767}$ (the 767-dimensional unit sphere).
 
-### 5.2 Storage Representation
+### 10.2 Storage Representation
 Vectors are concatenated for the full video and cast to half-precision Float16:
 
 $$\mathbf{V}_{\text{shard}} = \text{cast}_{\text{float16}}\left( \begin{bmatrix} \mathbf{u}_0 \\ \mathbf{u}_1 \\ \vdots \\ \mathbf{u}_{N-1} \end{bmatrix} \right) \in \mathbb{R}^{N \times 768}$$
@@ -207,18 +329,18 @@ $$\text{File Size} = 128 \text{ bytes (header)} + (N \times 768 \times 2) \text{
 
 ---
 
-## 6. Algorithm 4: Quantization-Compensated Blocked Cosine Scanning
+## 11. Algorithm 4: Quantization-Compensated Blocked Cosine Scanning
 
 **Source**: `drivesearch/search.py` (`cosine()`)
 
-### 6.1 Quantization Norm Drift
+### 11.1 Quantization Norm Drift
 In Float16, the machine epsilon is $\epsilon_{\text{fp16}} \approx 9.77 \times 10^{-4}$. After casting unit vector $\mathbf{u} \in \mathbb{S}^{767}$ to Float16, its Euclidean norm drifts:
 
 $$\|\mathbf{u}_{\text{fp16}}\|_2 = \sqrt{\sum_{j=1}^{768} (\mathbf{u}_j + \delta_j)^2} \approx 1.0 \pm 0.0025$$
 
 If similarity is computed via raw dot product $\mathbf{u}_{\text{fp16}} \cdot \mathbf{q}$, this norm drift introduces systematic errors of up to $\pm 0.003$ in cosine space—large enough to corrupt calibrated margin decisions ($\Delta_{\text{margin}} = 0.015$).
 
-### 6.2 Chunked Block Einsum with Dynamic Normalization
+### 11.2 Chunked Block Einsum with Dynamic Normalization
 To achieve exact Float32 precision without loading entire video libraries into memory, DriveSearch processes vectors in contiguous blocks of $C = 8,192$ rows using memory-mapped views (`mmap_mode="r"`).
 
 ```mermaid
@@ -254,11 +376,11 @@ This guarantees mathematical equivalence to Float32 inference while maintaining 
 
 ---
 
-## 7. Algorithm 5: Competing Hypothesis Weather Disambiguation
+## 12. Algorithm 5: Competing Hypothesis Weather Disambiguation
 
 **Source**: `drivesearch/weather.py`
 
-### 7.1 The Vision-Language Weather Failure Mode
+### 12.1 The Vision-Language Weather Failure Mode
 Multimodal foundation models match concepts using global image embeddings. In driving footage, this creates severe failure modes:
 - **Overcast Day vs. Fog**: Both feature low-contrast gray skies. Standard models often score gray skies higher for "fog" than true misty roads.
 - **Headlights vs. Sunshine**: Nighttime headlights or wet road glare project strongly onto "bright sun" feature directions.
@@ -293,7 +415,7 @@ graph TD
     end
 ```
 
-### 7.2 Regular Expression Intent Extraction
+### 12.2 Regular Expression Intent Extraction
 The query is analyzed by `weather_intent()`:
 1. **Term Mapping**:
    $$\text{TERMS} = \begin{cases}
@@ -308,7 +430,7 @@ The query is analyzed by `weather_intent()`:
 3. **Compound Object Filter**: If followed by vehicle accessories (e.g., `fog lights`, `snow tires`, `snow chains`), the match is disqualified.
 4. **Disjunction Filter**: If bounded by `... or ...` with another weather condition (e.g., `rain or snow`), weather filtering is bypassed to avoid suppressing valid multi-target hits.
 
-### 7.3 Mathematical Gating Equations
+### 12.3 Mathematical Gating Equations
 Let $R_C$ be the set of reference prompts for condition $C$, and let $A_C$ be the union of reference prompts for all competing conditions assigned to $C$:
 
 $$S_{\text{pos}}(v) = \max_{p \in R_C} \text{Cosine}(v, \mathbf{e}(p))$$
@@ -326,7 +448,7 @@ S_{\text{pos}}(v) & \text{if Eligible}(v) \land \text{is\_standalone} \\
 -\infty & \text{otherwise} 
 \end{cases}$$
 
-### 7.4 Calibrated Rule Matrix (`RULES`)
+### 12.4 Calibrated Rule Matrix (`RULES`)
 
 ```
 ========================================================================================================
@@ -346,11 +468,11 @@ rain        5 reference text   fog, snow, clear, sunny, overcast, night,       0
 
 ---
 
-## 8. Algorithm 6: Dynamic Thresholding & Temporal Segment Clustering
+## 13. Algorithm 6: Dynamic Cutoff & Temporal Segment Clustering
 
 **Source**: `drivesearch/search.py` (`merge()`, `search()`)
 
-### 8.1 Library-Wide Dynamic Cutoff
+### 13.1 Library-Wide Dynamic Cutoff
 Raw similarity scores vary according to query specificity: broad queries (e.g., `"car"`) yield higher peak similarities ($\approx 0.22$) than detailed compound queries (e.g., `"A green bicycle passing a red mailbox"`, peak $\approx 0.12$).
 
 Rather than enforcing an arbitrary static cutoff, DriveSearch calculates an adaptive threshold relative to the best match in the entire video library:
@@ -363,7 +485,7 @@ S_{\text{top}} - 0.045 & \text{if user minimum threshold is None} \\
 
 Frames with score $< \text{Cutoff}$ are pruned before clustering.
 
-### 8.2 Contiguous Temporal Merging
+### 13.2 Contiguous Temporal Merging
 If a vehicle appears for 8 seconds at 1 FPS, returning 8 individual results degrades user experience. DriveSearch groups contiguous matching frames into coherent event segments.
 
 Let $O = \{o_0, o_1, \dots, o_{k-1}\}$ be the sorted indices of frames passing the cutoff in video $V$.
@@ -400,11 +522,11 @@ For each emitted segment $S$:
 
 ---
 
-## 9. Algorithm 7: Browser H.264 Proxy Generation & HTTP 206 Streaming
+## 14. Algorithm 7: Browser H.264 Proxy Generation & HTTP 206 Streaming
 
 **Source**: `drivesearch/media.py` (`make_proxy()`), `drivesearch/web.py` (`MediaResponse`)
 
-### 9.1 Browser Direct Playback Eligibility
+### 14.1 Browser Direct Playback Eligibility
 HTML5 `<video>` elements cannot natively seek through arbitrary WebM, VP9, AVI, or non-baseline MP4 containers without buffering or stuttering. A video is certified for direct browser playback without transcoding if and only if:
 
 $$\text{Direct} = \begin{cases}
@@ -413,7 +535,7 @@ $$\text{Direct} = \begin{cases}
 \text{False} & \text{otherwise}
 \end{cases}$$
 
-### 9.2 FFmpeg Proxy Pipeline & Faststart Layout
+### 14.2 FFmpeg Proxy Pipeline & Faststart Layout
 When $\text{Direct} = \text{False}$, DriveSearch spawns an optimized FFmpeg process to create `playback.mp4`:
 
 ```bash
@@ -438,7 +560,7 @@ Faststart MP4 Layout:    [ ftyp ] [ moov ] [       mdat (raw frames)            
                                     └── Enables immediate byte-range seeking from frame 0
 ```
 
-### 9.3 HTTP 206 Partial Content Protocol
+### 14.3 HTTP 206 Partial Content Protocol
 When seeking to timestamp $T$, the browser sends an HTTP Range header:
 ```http
 GET /media/1/c9962a9bcc9b45be947f2d30086c2d91/video HTTP/1.1
@@ -459,11 +581,11 @@ DriveSearch wraps Starlette's `FileResponse` inside `MediaResponse`:
 
 ---
 
-## 10. Algorithm 8: Advisory Locking, Atomic Publication & Orphan Pruning
+## 15. Algorithm 8: Advisory Locking, Atomic Publication & Orphan Pruning
 
 **Source**: `drivesearch/store.py` (`Store`)
 
-### 10.1 Cross-Platform Advisory File Locking
+### 15.1 Cross-Platform Advisory File Locking
 To prevent race conditions between background indexing workers, search queries, and active video streaming:
 - **POSIX/macOS**: Uses `fcntl.flock(handle, mode)`.
 - **Windows**: Invokes Win32 kernel API `LockFileEx` / `UnlockFileEx` via Python `ctypes`.
@@ -476,7 +598,7 @@ Assets Lock   assets.lock    EXCLUSIVE  Acquired when writing SQLite metadata or
 Assets Lock   assets.lock    SHARED     Acquired during search queries and video streaming.
 ```
 
-### 10.2 Atomic Shard Publication Protocol
+### 15.2 Atomic Shard Publication Protocol
 ```mermaid
 sequenceDiagram
     participant Worker as Indexer Worker
@@ -504,7 +626,7 @@ sequenceDiagram
     Worker->>Lock: Release EXCLUSIVE lock (_file_unlock)
 ```
 
-### 10.3 Interrupted Worker Detection & Garbage Collection
+### 15.3 Interrupted Worker Detection & Garbage Collection
 If an indexer process is abruptly killed (power failure, SIGKILL):
 1. **Detection**: `store.read_progress()` attempts non-blocking acquisition of `index.lock` (`LOCK_EX | LOCK_NB`). If acquisition succeeds while `progress.json` reports `"state": "running"`, the state is safely marked `"state": "interrupted"`.
 2. **Orphan Pruning**: On the next indexing run, `store.prune()` scans `data/index/shards/`:
@@ -517,13 +639,13 @@ This guarantees zero disk leaks from aborted runs.
 
 ---
 
-## 11. Storage Calculator & Capacity Planning Mathematics
+## 16. Storage Calculator & Capacity Planning Mathematics
 
 **Source**: `drivesearch/static/storage-calculator.html`
 
 The exact equations governing storage overhead for video library planning:
 
-### 11.1 Fundamental Variables
+### 16.1 Fundamental Variables
 - $H$: Library duration in hours.
 - $T_{\text{sec}} = H \times 3,600$: Total video seconds.
 - $f$: Sampling rate in FPS (default $f = 1.0$).
@@ -531,7 +653,7 @@ The exact equations governing storage overhead for video library planning:
 - $D = 768$: Embedding dimensions.
 - $B_{\text{float16}} = 2\text{ bytes}$: IEEE 754 Float16 width.
 
-### 11.2 Storage Breakdown Equations
+### 16.2 Storage Breakdown Equations
 
 1. **Vector Embedding Payload**:
    $$\text{Bytes}_{\text{vectors}} = N_{\text{frames}} \times D \times B_{\text{float16}} + 128 \times N_{\text{videos}}$$
@@ -569,7 +691,7 @@ Original Source Video      N/A                   Variable             Variable
 
 ---
 
-## 12. Numerical Query Walkthrough
+## 17. Numerical Query Walkthrough
 
 To illustrate the mathematical flow during execution, consider the query:
 $$q = \text{"Wet pavement and rain while driving"}$$
@@ -616,9 +738,9 @@ Qualifying frames in `02-rainy-drive-in-matanzas.webm` are clustered:
 
 ---
 
-## 13. Computational Complexity & Empirical Benchmarks
+## 18. Computational Complexity & Empirical Benchmarks
 
-### 13.1 Asymptotic Complexity
+### 18.1 Asymptotic Complexity
 
 ```
 ========================================================================================================
@@ -633,7 +755,7 @@ Temporal Merging       Single-pass contiguous cluster   O(N_candidates)       O(
 ========================================================================================================
 ```
 
-### 13.2 Empirical Benchmarks
+### 18.2 Empirical Benchmarks
 Measured on **NVIDIA RTX A1000 Laptop GPU** (4GB VRAM), Intel Core (24 logical threads), Windows 11:
 
 ```
@@ -656,7 +778,7 @@ Total Warm Search Latency                                72.9 ms median (96.0 ms
 
 ---
 
-## Summary of Algorithmic Invariants
+## 19. Summary of Algorithmic Invariants
 
 1. **Zero Approximation**: All searches perform exact Float32 cosine scans over Float16 quantized arrays. No ANN graph construction (HNSW, IVF) is used, guaranteeing 100% recall.
 2. **Deterministic Reproducibility**: Given an identical video file, frame extraction boundaries and timestamps remain byte-for-byte identical across all architectures.
