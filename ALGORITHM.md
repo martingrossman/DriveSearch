@@ -19,6 +19,7 @@ This document serves as the master technical specification for DriveSearch. It i
   - [4. Codebase Module Map](#4-codebase-module-map)
   - [5. Component Interaction Flowchart](#5-component-interaction-flowchart)
   - [6. On-Disk Directory Layout & Data Artifacts](#6-on-disk-directory-layout--data-artifacts)
+    - [6.1 Relational-to-Binary Mapping: How Embeddings are Linked to SQLite](#61-relational-to-binary-mapping-how-embeddings-are-linked-to-sqlite)
 - [Part C: In-Depth Algorithmic & Mathematical Specifications](#part-c-in-depth-algorithmic--mathematical-specifications)
   - [7. Model Foundations: Google SigLIP 2 vs. Standard CLIP](#7-model-foundations-google-siglip-2-vs-standard-clip)
   - [8. Algorithm 1: Video Container Decoding & Deterministic Sampling](#8-algorithm-1-video-container-decoding--deterministic-sampling)
@@ -187,6 +188,156 @@ DriveSearch/
 │               ├── embeddings.npy      # Float16 array, shape (N, 768), normalized
 │               ├── 0.jpg, 1.jpg, ...   # 384px JPEG thumbnails (quality 78)
 │               └── playback.mp4        # Faststart H.264 proxy (if source not browser-native)
+```
+
+### 6.1 Relational-to-Binary Mapping: How Embeddings are Linked to SQLite
+
+**Source**: `drivesearch/store.py` (`SCHEMA`, `publish()`, `timestamps()`), `drivesearch/search.py` (`search()`)
+
+> **Beginner Guide**: For an intuitive walkthrough with diagrams and analogies explaining how search resolves matches, see [HOW_SEARCH_WORKS.md](./HOW_SEARCH_WORKS.md).
+
+A common architectural pitfall in multimodal retrieval systems is storing embedding vectors directly as binary `BLOB` columns inside relational database rows. Storing millions of 1,536-byte Float16 vectors in SQLite causes catastrophic B-Tree fragmentation, massive Write-Ahead Log (WAL) amplification during indexing, and destroys CPU SIMD cache-line prefetching.
+
+DriveSearch solves this through a **hybrid relational-to-binary architecture**: SQLite manages relational metadata and timestamp timebases, while contiguous on-disk Float16 matrices store visual vectors. The two layers are coupled via an **implicit positional mapping**.
+
+#### 1. The Relational Schema (`metadata.sqlite3`)
+
+```sql
+CREATE TABLE videos (
+    id              INTEGER PRIMARY KEY,
+    path            TEXT NOT NULL UNIQUE,       -- Source path, e.g. "demo/01-foggy-ljubljana.webm"
+    shard           TEXT NOT NULL UNIQUE,       -- 32-char UUID, e.g. "c9962a9bcc9b45be947f2d30086c2d91"
+    fps             REAL NOT NULL,              -- Sample rate, e.g. 1.0
+    duration        REAL NOT NULL,              -- Duration in seconds
+    frame_count     INTEGER NOT NULL,           -- Total sampled frames N
+    model           TEXT NOT NULL               -- Model key "google/siglip2-base-patch16-224@75de2d5"
+);
+
+CREATE TABLE frames (
+    video_id        INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    ordinal         INTEGER NOT NULL,           -- Zero-based index 0, 1, 2, ..., N-1
+    timestamp_us    INTEGER NOT NULL,           -- Frame presentation time in microseconds
+    PRIMARY KEY (video_id, ordinal)
+) WITHOUT ROWID;
+```
+
+#### 2. The Linkage Hierarchy
+
+```
+SQLite: videos Table
+┌────┬─────────────────────────────────┬──────────────────────────────────┬─────────────┐
+│ id │ path                            │ shard (Directory Pointer)        │ frame_count │
+├────┼─────────────────────────────────┼──────────────────────────────────┼─────────────┤
+│ 1  │ demo/01-foggy-ljubljana.webm    │ c9962a9bcc9b45be947f2d30086c2d91 │ 1559        │
+└────┴─────────────────────────────────┴──────────────────────────────────┴─────────────┘
+                                                      │
+                       Points directly to Shard Directory on disk:
+                       data/index/shards/c9962a9bcc9b45be947f2d30086c2d91/
+                                                      │
+         ┌────────────────────────────────────────────┼────────────────────────────────────────┐
+         ▼                                            ▼                                        ▼
+┌───────────────────────────────┐           ┌──────────────────┐                     ┌──────────────────┐
+│        embeddings.npy         │           │   0.jpg, 1.jpg   │                     │   playback.mp4   │
+│   Shape: (1559, 768) Float16  │           │  384px JPEGs     │                     │   H.264 Proxy    │
+└───────────────────────────────┘           └──────────────────┘                     └──────────────────┘
+         ▲                                            ▲
+         │                                            │
+         │  Row index i in embeddings.npy             │  Filename i.jpg
+         │  corresponds exactly to:                   │  corresponds to:
+         │                                            │
+         └───────────────────────┬────────────────────┘
+                                 │
+SQLite: frames Table             │ Ordinal = i
+┌──────────┬─────────┬───────────────────────────┐
+│ video_id │ ordinal │ timestamp_us              │
+├──────────┼─────────┼───────────────────────────┤
+│    1     │    0    │ 0                         │ ───► embeddings.npy[0]  &  0.jpg
+│    1     │    1    │ 1000000 (1.000s)          │ ───► embeddings.npy[1]  &  1.jpg
+│    1     │    2    │ 2000000 (2.000s)          │ ───► embeddings.npy[2]  &  2.jpg
+│   ...    │   ...   │ ...                       │
+│    1     │   919   │ 919014000 (919.014s)      │ ───► embeddings.npy[919] & 919.jpg
+└──────────┴─────────┴───────────────────────────┘
+```
+
+#### 3. Two-Level Composite Resolution
+
+The linkage is governed by two invariants:
+
+1. **Level 1 — Video Shard Resolution (`videos.shard` &rarr; Directory)**:
+   Every video is allocated an immutable 32-character hexadecimal UUID upon indexing (`shard = uuid4().hex`). SQLite stores this UUID in `videos.shard`. The system resolves the on-disk directory as:
+   $$\text{ShardPath} = \text{data/index/shards/} \mathbin{/} \text{videos.shard}$$
+
+2. **Level 2 — Frame Index Invariant (`frames.ordinal` $\equiv$ Matrix Row $\equiv$ File Ordinal)**:
+   The zero-based integer `ordinal` ($0 \le i < N$) creates a three-way identity:
+   $$\text{Row } i \text{ in } \text{embeddings.npy} \iff \text{Thumbnail } \text{"}i\text{.jpg"} \iff \text{SQLite record where } \text{ordinal} = i$$
+
+#### 4. Code Traceability Across Subsystems
+
+##### A. Publication Phase (`drivesearch/store.py` &rarr; `Store.publish()`)
+When frame encoding finishes, the indexer commits metadata inside an atomic SQLite transaction while holding `assets.lock`:
+```python
+# 1. Upsert video record and obtain internal primary key
+video_id = db.execute(
+    "INSERT INTO videos (...) VALUES (...) ON CONFLICT(path) DO UPDATE SET ... RETURNING id",
+    tuple(row.values()),
+).fetchone()[0]
+
+# 2. Map timestamps strictly by sequential ordinal position
+db.execute("DELETE FROM frames WHERE video_id = ?", (video_id,))
+db.executemany(
+    "INSERT INTO frames VALUES (?, ?, ?)",
+    ((video_id, ordinal, stamp) for ordinal, stamp in enumerate(timestamps)),
+)
+```
+
+##### B. Search & Query Resolution (`drivesearch/search.py` &rarr; `search()`)
+During queries, vector scanning is decoupled from SQLite to maximize throughput:
+```python
+for row in db.execute("SELECT * FROM videos WHERE model = ?", (MODEL_KEY,)):
+    # 1. Load Float16 array via zero-copy OS memory map (no SQLite deserialization)
+    shard_path = store.shards / row["shard"] / "embeddings.npy"
+    vectors = np.load(shard_path, mmap_mode="r", allow_pickle=False)
+    
+    # 2. Compute exact cosine similarity in 8,192-row SIMD blocks
+    scores = cosine(vectors, query_embedding)
+    
+    # 3. Retrieve timestamps ordered by ordinal (array index i corresponds to index i in stamps)
+    stamps = store.timestamps(row["id"], db)
+    
+    # 4. If frame ordinal 919 is the peak match within a cluster:
+    best_ordinal = 919
+    time_seconds = stamps[best_ordinal] / 1e6
+    thumbnail_url = f"/media/{row['id']}/{row['shard']}/frame/{best_ordinal}"
+    video_url = f"/media/{row['id']}/{row['shard']}/video"
+```
+
+##### C. Media Serving Phase (`drivesearch/web.py` &rarr; `MediaResponse`)
+When the browser requests a thumbnail at `/media/1/c9962a9b.../frame/919`:
+```python
+# 1. Verify that video_id 1 owns shard c9962a9b... in SQLite
+row = store.video(video_id=1, shard=shard)
+if row:
+    # 2. O(1) filesystem lookup directly using ordinal 919:
+    path = store.shards / shard / f"{ordinal}.jpg"  # -> data/index/shards/.../919.jpg
+    return FileResponse(path, media_type="image/jpeg")
+```
+
+#### 5. Architectural Trade-Off Analysis
+
+```
+========================================================================================================
+Evaluation Vector          In-Database BLOBs (Monolithic SQLite)    DriveSearch Sharded Mapping
+========================================================================================================
+Vector Scan Speed          Slow: Deserializing millions of rows     Ultra-Fast: Memory-mapped binary arrays
+                           via SQL cursor creates Python object     feed directly into BLAS vector registers
+                           and memory allocation overhead.          at memory bus speed (50-100 GB/s).
+Database Size              Bloated: Hundreds of GBs for vector      Compact: SQLite stores only scalar metadata
+                           blobs leads to B-Tree rebalancing stalls (~74 KB for 20 videos, <8 MB for 100 hours).
+Concurrency Under WAL      High Contention: Bulk vector writes      Zero Contention: SQLite WAL commits small
+                           lock readers and bloat WAL checkpoint.   rows in <1 ms; array writes bypass SQL.
+Crash Recovery             Vulnerable: Corrupted blob pages can     Isolated: Shards write to temporary UUIDs.
+                           compromise the entire database file.     Interrupted runs prune only unlinked folders.
+========================================================================================================
 ```
 
 ---
