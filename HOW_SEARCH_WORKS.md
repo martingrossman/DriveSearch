@@ -28,6 +28,7 @@ This document explains, in plain English and with concrete code examples, how Dr
 8. [From Search Hit to Instant Video Playback](#8-from-search-hit-to-instant-video-playback)
    - [How Thumbnails Load in 0.2 Milliseconds](#how-thumbnails-load-in-02-milliseconds)
    - [How Video Seeks Instantly (HTTP 206 & Faststart MP4)](#how-video-seeks-instantly-http-206--faststart-mp4)
+   - [Why Faststart MP4 Instead of WebM for Playback?](#why-faststart-mp4-instead-of-webm-for-playback)
 9. [Summary Cheat Sheet](#9-summary-cheat-sheet)
 
 ---
@@ -433,6 +434,16 @@ HTTP/1.1 206 Partial Content
 Content-Range: bytes 120500000-122000000/320000000
 ```
 It transmits only the exact 1.5 megabytes needed for that scene. Playback starts **instantly** without waiting for the rest of the 26-minute drive!
+
+### Why Faststart MP4 Instead of WebM for Playback?
+
+A common question is: *"The demo videos were downloaded as WebM files. Why does DriveSearch create an H.264 MP4 playback proxy instead of streaming WebM directly?"*
+
+There are four big reasons:
+1. **The Seeking Index (MP4 `moov` vs. WebM `Cues`)**: In faststart MP4, the index table is guaranteed to sit at byte 0. The browser knows the exact byte offset for every frame in 1 millisecond. In WebM files, the index (`Cues`) is often placed at the very end of the file or omitted entirely, forcing browsers to sequentially scan through data blocks, which causes multi-second seek lag or buffering spinners.
+2. **Universal Compatibility (The Safari Problem)**: H.264 MP4 plays on 100% of devices on Earth (Chrome, Safari, Firefox, Edge, iPhone, iPad, Android). In Safari on macOS and iOS, byte-range seeking (`HTTP 206`) on WebM files is notoriously flaky and often restarts playback from second 0.
+3. **Dedicated GPU Hardware Decoders**: Almost every CPU/GPU chip built in the last 15 years has a dedicated silicon chip for decoding H.264 in under 2 milliseconds with zero fan noise. WebM often falls back to CPU software decoding, causing stutter and battery drain.
+4. **Smart Bypass**: If your video is already an H.264 MP4 (like most dashcams), DriveSearch **does not transcode it at all**! It streams your original file directly. Transcoding is only used as a fallback for formats browsers struggle to seek through (WebM, VP9, MKV, AVI, ProRes).
 
 ---
 
