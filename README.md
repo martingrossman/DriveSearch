@@ -1,20 +1,40 @@
 # DriveSearch
 
-DriveSearch finds moments in your local driving videos from a text description. Google SigLIP 2 matches the description directly against sampled image frames. Searching and playback run on your Mac without an internet connection after setup.
+DriveSearch finds moments in your local driving videos from a text description. Google SigLIP 2 matches the description directly against sampled image frames. Searching and playback run completely locally without an internet connection after setup across macOS (Apple Silicon MPS), Linux (NVIDIA CUDA / CPU), and Windows (NVIDIA CUDA / CPU).
 
-## First run on Apple Silicon
+## Getting started
 
-Open macOS Terminal in the DriveSearch project folder and run:
+### macOS & Linux (Bash)
+
+Open Terminal in the DriveSearch project folder and run:
 
 ```bash
 ./setup.sh --launch
 ```
 
-Setup initializes Git if needed, installs Python 3.12 and dependencies inside this folder, downloads the model and 20 original demo videos, then indexes the footage at 1 FPS. It tests the installation, measures indexing and warm search performance, and opens [DriveSearch on localhost](http://127.0.0.1:8765/). Keep the Terminal window open while you use the app. Press Control-C to stop the server. No Homebrew, Docker, sudo, account, or API key is required.
+For later use, start the app with:
+```bash
+./start.sh
+```
+
+### Windows (PowerShell)
+
+Open PowerShell in the DriveSearch project folder and run:
+
+```powershell
+.\setup.ps1 -Launch
+```
+
+For later use, start the app with:
+```powershell
+.\start.ps1
+```
+
+Setup initializes Git if needed, installs Python 3.12 and dependencies inside this folder, downloads the model and 20 original demo videos, then indexes the footage at 1 FPS. It tests the installation, measures indexing and warm search performance, and opens [DriveSearch on localhost](http://127.0.0.1:8765/). Keep the Terminal or PowerShell window open while you use the app. Press Control-C to stop the server. No Homebrew, Docker, sudo, account, or API key is required.
 
 Setup reuses completed downloads. If Wikimedia rate-limits a request, the downloader waits for the server’s retry interval.
 
-For later use, run `./start.sh`. The app binds to IPv4 loopback on port 8765. Set `DRIVESEARCH_PORT=8766` if that port is in use, or use `./start.sh --no-open` to skip opening the browser.
+The app binds to IPv4 loopback on port 8765. Set `DRIVESEARCH_PORT=8766` if that port is in use, or use `--no-open` to skip opening the browser. Device selection defaults to `auto` (MPS on Apple Silicon, CUDA on NVIDIA Linux/Windows, CPU otherwise).
 
 ## Find a moment
 
