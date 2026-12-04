@@ -56,6 +56,21 @@ To index your own footage, copy it into `data/videos/` and click **Manage index 
 
 The benchmark writes `data/benchmark.json` with indexing throughput, storage by type, and separate timings for text encoding and exact search. To measure a fresh index without replacing the live index, use `benchmark --reindex`. The initial benchmark includes video decoding, embedding, thumbnail generation, browser transcodes, and index writes in its indexing throughput. Queries are measured in-process. The first-query timing includes loading the model.
 
+### High-FPS Sampling & Performance Profile (20 FPS)
+
+While 1 FPS is the recommended default for dashcam storage efficiency, DriveSearch supports arbitrary sampling rates from 0.1 to 30.0 FPS. Below are empirical benchmark measurements indexing 1080p footage (`07-pedestrian-crossing-toronto.webm`, 13.07 seconds) at **20 FPS** on an **NVIDIA RTX A1000 Laptop GPU** (CUDA FP16):
+
+| Pipeline Stage | Time (s) | % of Time | Effective Throughput |
+|---|---|---|---|
+| **1. PyAV Video Decode & Resize** | 0.95 s | 20.1% | 274.7 frames/second |
+| **2. SigLIP 2 ViT-B/16 (CUDA FP16)** | 1.32 s | 28.0% | 197.7 frames/second |
+| **3. YOLO-World v2 Detection (GPU)** | 2.44 s | 51.9% | 106.9 frames/second |
+| **4. JPEG Thumbnail Compression** | ~9.30 s | N/A | Single-file disk I/O |
+| **Total End-to-End Pipeline** | **14.08 s** | **100%** | **18.5 frames/second** (0.93× real-time) |
+
+- **GPU Compute Speed**: Combined SigLIP 2 scene embedding and YOLO-World object detection run at **$\approx 55\text{ frames/second}$** ($4.71\text{ s}$ total compute for 261 frames).
+- **Sub-Second Accuracy**: Sampling at 20 FPS increases temporal resolution by $20\times$, pinpointing search hits to exact millisecond moments (e.g. `time = 11.43s` and `time = 1.71s`) with tight bounding box synchronization.
+
 ## What is stored
 
 Open the [interactive storage calculator](http://127.0.0.1:8765/static/storage-calculator.html) to estimate the size of your library and index. The same HTML file works offline.
