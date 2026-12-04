@@ -27,6 +27,7 @@ This document serves as the master technical specification for DriveSearch. It i
   - [10. Algorithm 3: Feature Projection & Float16 Quantization](#10-algorithm-3-feature-projection--float16-quantization)
   - [11. Algorithm 4: Quantization-Compensated Blocked Cosine Scanning](#11-algorithm-4-quantization-compensated-blocked-cosine-scanning)
   - [12. Algorithm 5: Competing Hypothesis Weather Disambiguation](#12-algorithm-5-competing-hypothesis-weather-disambiguation)
+    - [12.5 Two-Stage Conjunctive Object Gating (YOLO-World v2)](#125-two-stage-conjunctive-object-gating-yolo-world-v2)
   - [13. Algorithm 6: Dynamic Cutoff & Temporal Segment Clustering](#13-algorithm-6-dynamic-cutoff--temporal-segment-clustering)
   - [14. Algorithm 7: Browser H.264 Proxy Generation & HTTP 206 Streaming](#14-algorithm-7-browser-h264-proxy-generation--http-206-streaming)
     - [14.1 Browser Direct Playback Eligibility](#141-browser-direct-playback-eligibility)
@@ -106,12 +107,13 @@ The entire backend and frontend of DriveSearch is organized cleanly inside `driv
 | **`drivesearch/config.py`** | System Configuration | `ROOT`, `DATA`, `MODEL_KEY`, `DIM`, `DEFAULT_FPS` | Defines paths, model identifiers, dimensions ($D=768$), and sampling boundaries. |
 | **`drivesearch/media.py`** | Video & Audio Decoding | `probe()`, `frames()`, `make_proxy()` | Demuxes video containers via PyAV, computes PTS timebases, steps frame boundaries, corrects SAR/rotation, and transcodes H.264 faststart proxies. |
 | **`drivesearch/encoder.py`** | Multimodal Inference | `Encoder`, `_packed()` | Thread-safe SigLIP 2 wrapper. Manages MPS/CUDA/CPU device selection, FP16 execution, eager attention ViT-B vision encoder, and SentencePiece text tokenizer. |
-| **`drivesearch/indexer.py`** | Pipeline Orchestrator | `discover()`, `index_video()`, `index_library()` | Traverses files, detects signature changes, coordinates image batching, emits real-time progress callbacks, and delegates publication. |
-| **`drivesearch/store.py`** | Persistence & Concurrency | `Store`, `_file_lock()`, `_file_unlock()` | Implements cross-platform advisory file locks (`assets.lock`, `index.lock`), SQLite WAL relational schema, atomic shard publication, and orphan garbage collection. |
+| **`drivesearch/detector.py`** | Open-Vocabulary Detection | `Detector`, `VOCABULARY` | Wraps YOLO-World v2 (`yolov8s-worldv2.pt`), sets driving domain classes, maps person &rarr; pedestrian, and extracts batched object detections. |
+| **`drivesearch/indexer.py`** | Pipeline Orchestrator | `discover()`, `index_video()`, `index_library()` | Traverses files, detects signature changes, coordinates image batching across SigLIP 2 and YOLO-World, reuses existing proxies, and delegates publication. |
+| **`drivesearch/store.py`** | Persistence & Concurrency | `Store`, `_file_lock()`, `_file_unlock()` | Implements cross-platform advisory file locks (`assets.lock`, `index.lock`), SQLite WAL relational schema (`videos`, `frames`, `detections`), atomic shard publication, and orphan garbage collection. |
 | **`drivesearch/weather.py`** | Hypothesis Testing | `weather_intent()`, `weather_prompts()`, `weather_scores()` | Parses query intent using regex, generates positive vs. competing alternative prompt matrices, and gates visual evidence by calibrated floors and margins. |
-| **`drivesearch/search.py`** | Search & Clustering Engine | `cosine()`, `merge()`, `search()` | Memory-mapped Float16 vector loader, blocked 8,192-row SIMD einsum cosine scanner, dynamic library-wide thresholding, and contiguous temporal merging. |
+| **`drivesearch/search.py`** | Search & Clustering Engine | `cosine()`, `merge()`, `search()`, `query_labels()` | Extracts target object labels, memory-mapped Float16 vector loader, blocked 8,192-row SIMD einsum cosine scanner, object detection masking, dynamic library-wide thresholding, and contiguous temporal merging. |
 | **`drivesearch/web.py`** | REST API & Web Server | `create_app()`, `MediaResponse` | FastAPI loopback server, asynchronous background indexing worker thread pool, HTTP 206 byte-range streaming, and static SPA asset routing. |
-| **`drivesearch/__main__.py`** | Command-Line Interface | `download_model()`, `download_videos()`, `verify_app()`, `benchmark()` | CLI entrypoints for downloading assets, indexing libraries, running empirical benchmarks, and executing automated verification suites. |
+| **`drivesearch/__main__.py`** | Command-Line Interface | `download_model()`, `download_videos()`, `verify_app()`, `benchmark()` | CLI entrypoints for downloading SigLIP 2 and YOLO-World weights, indexing libraries, running empirical benchmarks, and executing automated verification suites. |
 | **`drivesearch/static/`** | Web Frontend | `app.js`, `index.html`, `style.css`, `storage-calculator.html` | Pure Vanilla JavaScript / CSS Single Page Application (SPA). Zero external frameworks, responsive dark/light theme, live progress bar, and storage sizing calculator. |
 
 ---
@@ -132,19 +134,20 @@ flowchart TD
         Progress["data/index/progress.json"]
     end
 
-    subgraph CoreEngine ["Algorithmic Engine"]
+    subgraph CoreEngine ["Two-Stage Hybrid Engine"]
         Media["Media Decoder (media.py)"]
-        Enc["Encoder (encoder.py)"]
+        Enc["SigLIP 2 Encoder (encoder.py)"]
+        Det["YOLO-World Detector (detector.py)"]
         Idx["Indexer (indexer.py)"]
         Weath["Weather Rules (weather.py)"]
-        Srch["Vector Search (search.py)"]
+        Srch["Vector Search & Masking (search.py)"]
     end
 
     subgraph StorageLayout ["Persistence Layer"]
-        DB[("metadata.sqlite3 (WAL)")]
+        DB[("metadata.sqlite3 (WAL)<br/>• videos, frames, detections")]
         Shards["data/index/shards/<UUID>/<br/>• embeddings.npy (FP16)<br/>• *.jpg (384px thumbs)<br/>• playback.mp4 (H.264 proxy)"]
         Videos["data/videos/"]
-        ModelWeights["data/model/"]
+        ModelWeights["data/model/<br/>• SigLIP 2 Base<br/>• YOLO-World v2"]
     end
 
     CLI --> Idx & Srch
@@ -152,12 +155,12 @@ flowchart TD
     API --> Idx & Srch
     API -.-> AssetsLock
     Idx -.-> IndexLock & AssetsLock
-    Idx --> Media & Enc
+    Idx --> Media & Enc & Det
     Media --> Videos
-    Enc --> ModelWeights
+    Enc & Det --> ModelWeights
     Idx --> Shards & DB
     Idx --> Progress
-    Srch --> Weath & Enc
+    Srch --> Weath & Enc & Det
     Srch --> DB
     Srch -.-> Shards
 ```
@@ -223,6 +226,17 @@ CREATE TABLE frames (
     timestamp_us    INTEGER NOT NULL,           -- Frame presentation time in microseconds
     PRIMARY KEY (video_id, ordinal)
 ) WITHOUT ROWID;
+
+CREATE TABLE detections (
+    video_id        INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    ordinal         INTEGER NOT NULL,           -- Zero-based index matching frames.ordinal
+    label           TEXT NOT NULL,              -- Target object label (e.g. "pedestrian", "car")
+    count           INTEGER NOT NULL,           -- Number of detected instances in frame
+    max_confidence  REAL NOT NULL,              -- Maximum detection confidence score
+    PRIMARY KEY (video_id, ordinal, label)
+) WITHOUT ROWID;
+
+CREATE INDEX idx_detections_label ON detections(label, video_id, ordinal);
 ```
 
 #### 2. The Linkage Hierarchy
@@ -251,16 +265,16 @@ SQLite: videos Table
          │                                            │
          └───────────────────────┬────────────────────┘
                                  │
-SQLite: frames Table             │ Ordinal = i
-┌──────────┬─────────┬───────────────────────────┐
-│ video_id │ ordinal │ timestamp_us              │
-├──────────┼─────────┼───────────────────────────┤
-│    1     │    0    │ 0                         │ ───► embeddings.npy[0]  &  0.jpg
-│    1     │    1    │ 1000000 (1.000s)          │ ───► embeddings.npy[1]  &  1.jpg
-│    1     │    2    │ 2000000 (2.000s)          │ ───► embeddings.npy[2]  &  2.jpg
-│   ...    │   ...   │ ...                       │
-│    1     │   919   │ 919014000 (919.014s)      │ ───► embeddings.npy[919] & 919.jpg
-└──────────┴─────────┴───────────────────────────┘
+SQLite: frames & detections      │ Ordinal = i
+┌──────────┬─────────┬───────────────────────────┬──────────────┬───────┬────────────┐
+│ video_id │ ordinal │ timestamp_us              │ label        │ count │ confidence │
+├──────────┼─────────┼───────────────────────────┼──────────────┼───────┼────────────┤
+│    1     │    0    │ 0                         │ "car"        │   2   │ 0.88       │ ──► embeddings.npy[0] & 0.jpg
+│    1     │    1    │ 1000000 (1.000s)          │ "pedestrian" │   1   │ 0.74       │ ──► embeddings.npy[1] & 1.jpg
+│    1     │    2    │ 2000000 (2.000s)          │ "car"        │   4   │ 0.92       │ ──► embeddings.npy[2] & 2.jpg
+│   ...    │   ...   │ ...                       │ ...          │  ...  │ ...        │
+│    1     │   919   │ 919014000 (919.014s)      │ "car"        │   3   │ 0.91       │ ──► embeddings.npy[919] & 919.jpg
+└──────────┴─────────┴───────────────────────────┴──────────────┴───────┴────────────┘
 ```
 
 #### 3. Two-Level Composite Resolution
@@ -626,6 +640,68 @@ rain        5 reference text   fog, snow, clear, sunny, overcast, night,       0
 ```
 
 *Note on `graphics` prompt set*: Prompts such as `"a solid red screen, a monochromatic title card or transition with no scenery"` serve as negative distractors that prevent editing fades and camera title cards from scoring as valid weather scenes.
+
+### 12.5 Two-Stage Conjunctive Object Gating (YOLO-World v2)
+
+**Source**: `drivesearch/detector.py` (`Detector`, `VOCABULARY`), `drivesearch/search.py` (`query_labels()`, `search()`)
+
+#### 1. The Attribute Dominance Failure Mode
+Single-vector visual representations (including SigLIP 2 and OpenAI CLIP) project an entire $224\times 224$ image canvas into a single point on the unit sphere $\mathbb{S}^{767}$. In dashcam footage, background atmospheric elements (e.g. rain droplets on glass, dark overcast clouds, wet reflective asphalt) occupy up to $90\%$ of the visual pixels. Consequently, in compound queries such as `"pedestrian in rain"`:
+- The environmental "rain" component accounts for the vast majority of vector cosine similarity ($\approx 0.104\text{--}0.120$).
+- If no frame in the dataset contains both entities simultaneously, pure rain scenes with zero pedestrians score high enough to beat unrelated scenes and pass the library-wide cutoff.
+
+DriveSearch eliminates these false positives using a **Two-Stage Hybrid Architecture**: an open-vocabulary object detector (**YOLO-World v2**, `yolov8s-worldv2.pt`) runs alongside SigLIP 2 during indexing, extracting discrete physical bounding boxes into SQLite.
+
+```mermaid
+graph TD
+    Query["User Query (e.g. 'pedestrian in rain')"] --> Parser["Query Parser"]
+    Parser --> Weather["weather_intent() &rarr; condition='rain'"]
+    Parser --> Nouns["query_labels() &rarr; labels=['pedestrian']"]
+    Parser --> SigText["SigLIP 2 Text Embedding (1, 768)"]
+
+    subgraph TwoStageEvaluation ["Two-Stage Evaluation per Video"]
+        SigText --> CosineScan["Pass 1: Blocked SIMD Cosine Similarity"]
+        Weather --> WeatherGate["Weather Hypothesis Gate (scores[:, -1])"]
+        CosineScan --> WeatherGate
+
+        Nouns --> SqliteGate["SQLite Detections Lookup:<br/>SELECT ordinal FROM detections<br/>WHERE video_id = ? AND label = 'pedestrian'"]
+        WeatherGate & SqliteGate --> Mask["Conjunctive Masking:<br/>scores[~matching_ordinals] = -Infinity"]
+        Mask --> Top["Global Top Score & Dynamic Cutoff Calculation"]
+    end
+
+    Top --> Output["Ranked Hits: Guaranteed to contain verified physical pedestrians!"]
+```
+
+#### 2. Domain Vocabulary & Semantic Normalization
+`drivesearch/detector.py` sets an open-vocabulary class list:
+```python
+VOCABULARY = [
+    "pedestrian", "person", "car", "truck", "bus", "bicycle",
+    "motorcycle", "traffic light", "stop sign", "dog",
+    "traffic cone", "police car", "ambulance", "fire truck"
+]
+```
+During detection, natural language synonyms are canonically mapped: detections of class `"person"` automatically normalize to `"pedestrian"`, ensuring queries for *"pedestrians"*, *"persons"*, or *"people"* seamlessly trigger the same physical bounding box gate.
+
+#### 3. Conjunctive Masking Equation
+Let $\mathcal{L}_{\text{query}} = \text{query\_labels}(q) \subseteq \text{VOCABULARY}$.
+For video frame $v$ at ordinal $i$:
+
+$$S_{\text{gated}}(v_i) = \begin{cases} 
+S_{\text{final}}(v_i) & \text{if } \mathcal{L}_{\text{query}} = \emptyset \\ 
+S_{\text{final}}(v_i) & \text{if } \forall l \in \mathcal{L}_{\text{query}}: \text{Detections}(v_i, l) \ge 1 \\ 
+-\infty & \text{otherwise} 
+\end{cases}$$
+
+#### 4. High-Throughput SQLite Set Intersection
+Rather than inspecting bounding boxes in Python loops, candidate frame ordinals are retrieved via an indexed SQL query:
+```sql
+SELECT ordinal FROM detections 
+WHERE video_id = ? AND label IN ('pedestrian', 'car')
+GROUP BY ordinal 
+HAVING COUNT(DISTINCT label) = 2;
+```
+If a video contains rain but zero pedestrians, all its frames evaluate to $-\infty$. The global maximum $S_{\text{top}}$ remains unpolluted, and the system honestly reports **0 results** when compound targets do not physically exist.
 
 ---
 

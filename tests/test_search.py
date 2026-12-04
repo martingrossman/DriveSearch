@@ -58,3 +58,11 @@ class SearchTest(unittest.TestCase):
             self.assertEqual(weather_intent(query), expected, query)
         for query in ("not sunny", "cloudy or sunny", "sunny or overcast", "snow or rain", "fog lights", "clear road"):
             self.assertEqual(weather_intent(query), (None, False), query)
+
+    def test_query_labels_extracts_vocabulary(self):
+        from drivesearch.search import query_labels
+        self.assertEqual(query_labels("pedestrian in rain"), ["pedestrian"])
+        self.assertEqual(query_labels("A pedestrian crossing the street"), ["pedestrian"])
+        self.assertEqual(query_labels("cars in heavy snowfall"), ["car"])
+        self.assertEqual(query_labels("truck and bicycle"), ["truck", "bicycle"])
+        self.assertEqual(query_labels("Wet pavement and rain while driving"), [])

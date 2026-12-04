@@ -88,6 +88,15 @@ CREATE TABLE IF NOT EXISTS frames (
     timestamp_us INTEGER NOT NULL,
     PRIMARY KEY (video_id, ordinal)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS detections (
+    video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    count INTEGER NOT NULL,
+    max_confidence REAL NOT NULL,
+    PRIMARY KEY (video_id, ordinal, label)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_detections_label ON detections(label, video_id, ordinal);
 """
 
 
@@ -134,7 +143,22 @@ class Store:
             "SELECT timestamp_us FROM frames WHERE video_id = ? ORDER BY ordinal", (video_id,),
         )]
 
-    def publish(self, row, timestamps):
+    def matching_ordinals(self, video_id, labels, db):
+        if not labels:
+            return None
+        has_detections = db.execute("SELECT 1 FROM detections WHERE video_id = ? LIMIT 1", (video_id,)).fetchone()
+        if not has_detections:
+            return None
+        placeholders = ", ".join("?" for _ in labels)
+        cursor = db.execute(
+            f"SELECT ordinal FROM detections "
+            f"WHERE video_id = ? AND label IN ({placeholders}) "
+            f"GROUP BY ordinal HAVING COUNT(DISTINCT label) = ?",
+            (video_id, *labels, len(labels)),
+        )
+        return {r[0] for r in cursor}
+
+    def publish(self, row, timestamps, detections=None):
         keys = tuple(row)
         columns = ", ".join(keys)
         parameters = ", ".join("?" for _ in keys)
@@ -154,6 +178,12 @@ class Store:
                     "INSERT INTO frames VALUES (?, ?, ?)",
                     ((video_id, ordinal, stamp) for ordinal, stamp in enumerate(timestamps)),
                 )
+                db.execute("DELETE FROM detections WHERE video_id = ?", (video_id,))
+                if detections:
+                    db.executemany(
+                        "INSERT INTO detections VALUES (?, ?, ?, ?, ?)",
+                        ((video_id, ordinal, label, count, conf) for ordinal, label, count, conf in detections),
+                    )
             if previous:
                 shutil.rmtree(self.shards / previous["shard"], ignore_errors=True)
 

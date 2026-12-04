@@ -51,3 +51,23 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.store.read_progress()["state"], "interrupted")
         self.store.save_progress({"state": "finished"})
         self.assertEqual(self.store.read_progress()["state"], "finished")
+
+    def test_detections_and_matching_ordinals(self):
+        row = self.publish("det_shard", 1, [0, 1_000_000, 2_000_000])
+        video_id = row["id"]
+        detections = [
+            (1, "pedestrian", 1, 0.85),
+            (2, "car", 2, 0.90),
+            (2, "pedestrian", 1, 0.75),
+        ]
+        self.store.publish({
+            "path": self.source.name, "size": self.stat.st_size, "modified": self.stat.st_mtime_ns,
+            "fps": 1, "model": "fixture", "shard": "det_shard", "duration": 3,
+            "frame_count": 3, "vector_bytes": 3 * 1536,
+            "thumbnail_bytes": 100, "proxy_bytes": 0,
+        }, [0, 1_000_000, 2_000_000], detections)
+        with self.store.connect() as db:
+            self.assertEqual(self.store.matching_ordinals(video_id, ["pedestrian"], db), {1, 2})
+            self.assertEqual(self.store.matching_ordinals(video_id, ["car"], db), {2})
+            self.assertEqual(self.store.matching_ordinals(video_id, ["pedestrian", "car"], db), {2})
+            self.assertEqual(self.store.matching_ordinals(video_id, ["bicycle"], db), set())

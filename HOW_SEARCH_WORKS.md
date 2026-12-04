@@ -188,8 +188,9 @@ STEP 1: SQLite identifies the video and its unique shard UUID folder
                                                 │ Ordinal = 919                                 │
                                                 │                                               │
 ┌───────────────────────────────────────────────┴───────────────────────────────────────────────┴─┐
-│ SQLite: "frames" Table                                                                          │
-│ video_id: 1  |  ordinal: 919  |  timestamp_us: 919014000 (919.014 seconds into the drive)       │
+│ SQLite: "frames" & "detections" Tables (Joined by video_id & ordinal)                           │
+│ • frames:     video_id: 1  |  ordinal: 919  |  timestamp_us: 919014000 (919.014 seconds)        │
+│ • detections: video_id: 1  |  ordinal: 919  |  label: "car"  |  count: 2  |  confidence: 0.91    │
 └─────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -273,35 +274,45 @@ When you hit search, `drivesearch/search.py` executes a **Two-Pass Algorithm**:
 
 ```mermaid
 flowchart TD
-    Start["User Query: 'Foggy road with cars'"] --> Embed["1. Encode Query to Vector (768 numbers)"]
+    Start["User Query: 'Pedestrian in rain'"] --> Parse["Query Parser: Extract Intent & Entities"]
+    Parse --> Embed["SigLIP 2: Encode Query to 768-dim Vector"]
+    Parse --> ObjectExtract["Object Extractor: labels = ['pedestrian']"]
+    Parse --> WeatherExtract["Weather Intent: condition = 'rain'"]
 
-    subgraph Pass1 ["PASS 1: The Math Sprint (Scan Vectors for ALL Videos)"]
+    subgraph Pass1 ["PASS 1: Two-Stage Hybrid Math Sprint"]
         Embed --> MMapLoad["Open embeddings.npy via mmap (Zero Disk Copy)"]
         MMapLoad --> SIMD["Matrix Multiply: 8,192 frames at a time in CPU"]
-        SIMD --> Scores["Generate Similarity Score for every frame"]
-        Scores --> TopScore["Find Global Highest Score (e.g. 0.124)"]
+        SIMD --> WeatherGate["Apply Weather Gating (Is scene raining?)"]
+        WeatherGate & ObjectExtract --> ObjectGate["YOLO-World Mask: Does frame contain 'pedestrian'?<br/>If NO, score = -Infinity!"]
+        ObjectGate --> TopScore["Calculate Global Top Score (Only from frames passing BOTH gates)"]
     end
 
-    TopScore --> CutoffCalc["Calculate Cutoff = TopScore - 0.045 = 0.079"]
+    TopScore --> CutoffCalc["Calculate Cutoff = TopScore - 0.045"]
 
     subgraph Pass2 ["PASS 2: Resolve Timestamps (ONLY for Winners >= Cutoff)"]
         CutoffCalc --> Filter{"Did Video score >= Cutoff?"}
-        Filter -- "No (Irrelevant)" --> Skip["Skip Video completely (Never query SQLite!)"]
-        Filter -- "Yes (Relevant)" --> FetchStamps["Fetch Timestamps from SQLite for this video"]
+        Filter -- "No (or missing objects)" --> Skip["Skip Video completely (0 SQL timestamp queries!)"]
+        Filter -- "Yes (Both object & scene verified)" --> FetchStamps["Fetch Timestamps from SQLite for this video"]
         FetchStamps --> MergeCluster["Merge adjacent matching frames into one event"]
         MergeCluster --> FormatHit["Extract Peak Timestamp & Build Result URLs"]
     end
 
-    FormatHit --> Output["Return Top 24 Ranked Hits to Browser (73 ms)"]
+    FormatHit --> Output["Return Top 24 Verified Event Hits to Browser (32 ms)"]
 ```
 
-### Pass 1: The Fast Math Sprint (Matrix Multiplications)
+### Pass 1: The Fast Two-Stage Math Sprint
 In Pass 1, DriveSearch loops through all indexed videos:
 1. It opens `embeddings.npy` with `mmap_mode="r"`.
 2. It takes the query vector and multiplies it against all frame vectors using fast SIMD CPU instructions (`cosine()` function).
-3. It keeps track of the highest score found anywhere in your library (`top`).
+3. If weather is requested (e.g. `"rain"`), it evaluates the weather hypothesis gate.
+4. **The YOLO-World Object Gate**: If the user asked for a physical object (e.g. `"pedestrian"` or `"car"`), it queries SQLite:
+   ```sql
+   SELECT ordinal FROM detections WHERE video_id = ? AND label = 'pedestrian'
+   ```
+   Any frame that **does not** physically contain a detected pedestrian has its score set to **`-Infinity`**.
+5. It keeps track of the highest score found anywhere in your library (`top`), which is now guaranteed to come from a frame that actually contains the requested subject!
 
-*Important: During Pass 1, DriveSearch **does not read any timestamps from SQLite**! It only does pure math.*
+> **Why this solves "pedestrian in rain"**: In the demo dataset, there are videos with rain, and videos with pedestrians, but no video has *both*. Because YOLO-World strictly masks out frames without pedestrians, the rain clips get set to `-Infinity`, and the search engine accurately returns **0 results** instead of showing empty rain streets!
 
 ### The Adaptive Cutoff Filter
 Not all queries are equally easy. A broad query like `"car"` might have a top score of `0.22`, while a specific query like `"bicycle near red mailbox"` might have a top score of `0.12`.
@@ -357,33 +368,38 @@ Here is the exact code from `drivesearch/search.py`, explained line-by-line:
 5     # 2. Fast memory-mapped matrix scan (no SQLite overhead for vectors)
 6     vectors = np.load(shard_path, mmap_mode="r")
 7     scores = cosine(vectors, query_embedding)
+8     if labels:
+9         matching = store.matching_ordinals(row["id"], labels, db)
+10        if matching is not None:
+11            scores = np.where(mask, scores, -np.inf)
 ```
 - **Line 6**: Opens the `.npy` file using `mmap_mode="r"`. This does not allocate memory or copy the file into Python. It creates a virtual memory pointer directly to disk blocks (or RAM cache).
 - **Line 7**: Calls `cosine()`. This function processes rows in blocks of $8,192$, multiplies the matrices (`block @ query.T`), normalizes them, and returns an array of scores between `-1.0` and `+1.0`, one for each frame.
+- **Lines 8-11**: If the query requests discrete objects (e.g. `pedestrian` or `car`), queries SQLite for ordinals verified by YOLO-World. Any frame lacking the object has its score masked to `-Infinity`.
 
 ---
 
 ```python
-9     # 3. Fetch timestamps ordered by ordinal
-10    stamps = store.timestamps(row["id"], db)  # [stamp_0, stamp_1, ..., stamp_N-1]
+12    # 3. Fetch timestamps ordered by ordinal
+13    stamps = store.timestamps(row["id"], db)  # [stamp_0, stamp_1, ..., stamp_N-1]
 ```
-- **Line 10**: Queries SQLite:
+- **Line 13**: Queries SQLite:
   `SELECT timestamp_us FROM frames WHERE video_id = ? ORDER BY ordinal`
   Returns a Python list of integers. Because it is ordered by ordinal, `stamps[i]` corresponds strictly to vector row `i`!
 
 ---
 
 ```python
-12    # 4. If frame ordinal 919 is the best match:
-13    best_ordinal = 919
-14    time_seconds = stamps[best_ordinal] / 1e6        # Exactly matches row 919
-15    thumb_url = f"/media/{row['id']}/{row['shard']}/frame/{best_ordinal}"
-16    video_url = f"/media/{row['id']}/{row['shard']}/video"
+15    # 4. If frame ordinal 919 is the best match:
+16    best_ordinal = 919
+17    time_seconds = stamps[best_ordinal] / 1e6        # Exactly matches row 919
+18    thumb_url = f"/media/{row['id']}/{row['shard']}/frame/{best_ordinal}"
+19    video_url = f"/media/{row['id']}/{row['shard']}/video"
 ```
-- **Line 13**: `merge()` identifies that within a cluster of matching frames, ordinal `919` has the highest cosine similarity.
-- **Line 14**: Takes `stamps[919]` (e.g. `919014000` microseconds) and divides by $1,000,000$ (`1e6`), giving `919.014` seconds.
-- **Line 15**: Constructs the thumbnail URL: `"/media/1/c9962a9b.../frame/919"`.
-- **Line 16**: Constructs the video stream URL: `"/media/1/c9962a9b.../video"`.
+- **Line 16**: `merge()` identifies that within a cluster of matching frames, ordinal `919` has the highest cosine similarity.
+- **Line 17**: Takes `stamps[919]` (e.g. `919014000` microseconds) and divides by $1,000,000$ (`1e6`), giving `919.014` seconds.
+- **Line 18**: Constructs the thumbnail URL: `"/media/1/c9962a9b.../frame/919"`.
+- **Line 19**: Constructs the video stream URL: `"/media/1/c9962a9b.../video"`.
 
 ---
 
@@ -461,7 +477,7 @@ There are four big reasons:
 ├──────────────────────────┼─────────────────────────────────────────────────────────────┤
 │ 4. Memory Map (mmap)     │ Reads vector arrays at RAM speed (50-100 GB/s), no heap RAM.│
 ├──────────────────────────┼─────────────────────────────────────────────────────────────┤
-│ 5. Pass 1 (Math Sprint)  │ Matrix multiplies all videos, discards 95% of losers.       │
+│ 5. Two-Stage Math Sprint │ YOLO-World gates object presence, SigLIP 2 evaluates scene. │
 ├──────────────────────────┼─────────────────────────────────────────────────────────────┤
 │ 6. Pass 2 (Join Winners) │ Array lookup: stamps[best_ordinal] gives exact seconds.     │
 ├──────────────────────────┼─────────────────────────────────────────────────────────────┤

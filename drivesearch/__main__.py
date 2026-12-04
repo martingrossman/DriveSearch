@@ -38,6 +38,16 @@ def download_model():
             raise RuntimeError("The downloaded SigLIP 2 weights did not match the published SHA-256.")
     print(f"SigLIP 2 ready in {MODEL_DIR}", flush=True)
 
+    yolo_file = MODEL_DIR / "yolov8s-worldv2.pt"
+    if not yolo_file.is_file():
+        print("Downloading YOLO-World open-vocabulary detector...", flush=True)
+        from ultralytics import YOLO
+        YOLO("yolov8s-worldv2.pt")
+        cwd_yolo = Path("yolov8s-worldv2.pt")
+        if cwd_yolo.is_file():
+            cwd_yolo.replace(yolo_file)
+    print(f"YOLO-World ready in {MODEL_DIR}", flush=True)
+
 
 def retry_delay(response, attempt):
     hint = response.headers.get("Retry-After") if response is not None else None

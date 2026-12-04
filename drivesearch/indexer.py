@@ -9,6 +9,7 @@ from uuid import uuid4
 import numpy as np
 
 from .config import DIM, MAX_FPS, MIN_FPS, MODEL_KEY
+from .detector import Detector
 from .media import EXTENSIONS, frames, make_proxy, probe
 
 log = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ def discover(store):
     return dict(sorted(paths.items()))
 
 
-def index_video(store, encoder, path, key, fps, batch_size, signature, update):
+def index_video(store, encoder, path, key, fps, batch_size, signature, update, detector=None, previous_shard=None):
     shard = uuid4().hex
     target = store.shards / shard
     target.mkdir()
@@ -39,7 +40,9 @@ def index_video(store, encoder, path, key, fps, batch_size, signature, update):
         timestamps = []
         batches = []
         images = []
+        detections = []
         thumbnail_size = 0
+        start_ordinal = 0
         for stamp, image in frames(path, media, fps):
             thumb = target / f"{len(timestamps)}.jpg"
             image.save(thumb, "JPEG", quality=78)
@@ -48,10 +51,23 @@ def index_video(store, encoder, path, key, fps, batch_size, signature, update):
             images.append(image)
             if len(images) == batch_size:
                 batches.append(encoder.images(images))
+                if detector:
+                    batch_det = detector.detect_batch(images)
+                    for offset, det_map in enumerate(batch_det):
+                        ord_idx = start_ordinal + offset
+                        for label, (count, conf) in det_map.items():
+                            detections.append((ord_idx, label, count, conf))
+                start_ordinal = len(timestamps)
                 images.clear()
                 update(len(timestamps), stamp / 1e6, media.duration, "Embedding frames")
         if images:
             batches.append(encoder.images(images))
+            if detector:
+                batch_det = detector.detect_batch(images)
+                for offset, det_map in enumerate(batch_det):
+                    ord_idx = start_ordinal + offset
+                    for label, (count, conf) in det_map.items():
+                        detections.append((ord_idx, label, count, conf))
         if not timestamps:
             raise ValueError("No timestamped video frames could be decoded.")
 
@@ -63,9 +79,13 @@ def index_video(store, encoder, path, key, fps, batch_size, signature, update):
 
         proxy_bytes = 0
         if not media.direct:
-            update(len(timestamps), media.duration, media.duration, "Preparing browser playback")
             proxy = target / "playback.mp4"
-            make_proxy(path, media, proxy)
+            if previous_shard and (store.shards / previous_shard / "playback.mp4").is_file():
+                update(len(timestamps), media.duration, media.duration, "Reusing browser playback copy")
+                shutil.copy2(store.shards / previous_shard / "playback.mp4", proxy)
+            else:
+                update(len(timestamps), media.duration, media.duration, "Preparing browser playback")
+                make_proxy(path, media, proxy)
             proxy_bytes = proxy.stat().st_size
 
         current = path.stat()
@@ -76,15 +96,17 @@ def index_video(store, encoder, path, key, fps, batch_size, signature, update):
             "model": MODEL_KEY, "duration": max(media.duration, timestamps[-1] / 1e6),
             "shard": shard, "frame_count": len(timestamps), "vector_bytes": embedding.stat().st_size,
             "thumbnail_bytes": thumbnail_size, "proxy_bytes": proxy_bytes,
-        }, timestamps)
+        }, timestamps, detections)
         return len(timestamps)
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise
 
 
-def index_library(store, encoder, fps, batch_size, force=False, announce=None):
+def index_library(store, encoder, fps, batch_size, force=False, announce=None, detector=None):
     validate_fps(fps)
+    if detector is None:
+        detector = Detector(encoder.device)
     with store.lock("index", blocking=False):
         started = time.perf_counter()
         progress = {"state": "running", "fps": fps, "device": encoder.device, "total": 0,
@@ -123,7 +145,10 @@ def index_library(store, encoder, fps, batch_size, force=False, announce=None):
 
                 emit(file=key, file_frames=0, file_fraction=0, stage="Decoding video")
                 try:
-                    count = index_video(store, encoder, path, key, fps, batch_size, signature, update)
+                    count = index_video(
+                        store, encoder, path, key, fps, batch_size, signature, update,
+                        detector=detector, previous_shard=previous["shard"] if previous else None,
+                    )
                 except Exception as exc:
                     log.warning("Could not index %s: %s", key, exc)
                     progress["errors"].append({"file": key, "message": str(exc)})

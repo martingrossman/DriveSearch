@@ -1,6 +1,11 @@
 # DriveSearch
 
-DriveSearch finds moments in your local driving videos from a text description. Google SigLIP 2 matches the description directly against sampled image frames. Searching and playback run completely locally without an internet connection after setup across macOS (Apple Silicon MPS), Linux (NVIDIA CUDA / CPU), and Windows (NVIDIA CUDA / CPU).
+DriveSearch finds moments in your local driving videos from a text description. It uses a **Two-Stage Hybrid** architecture:
+1. **Discrete Object Verification**: Open-vocabulary **YOLO-World v2** detects discrete physical subjects (`pedestrian`, `car`, `truck`, `bus`, `bicycle`, `motorcycle`, `traffic light`, `stop sign`, `dog`, `traffic cone`, etc.) and indexes their presence and confidence in SQLite.
+2. **Holistic Multimodal Embedding**: **Google SigLIP 2** matches descriptions directly against sampled visual frames for weather, atmosphere, road types, and actions.
+3. **Conjunctive Gating**: Queries requesting specific entities (e.g. *"pedestrian in rain"* or *"cars in heavy snowfall"*) strictly enforce object presence before ranking scenes, preventing empty environments from scoring as false positives.
+
+Searching and playback run completely locally without an internet connection after setup across macOS (Apple Silicon MPS), Linux (NVIDIA CUDA / CPU), and Windows (NVIDIA CUDA / CPU).
 
 ## Getting started
 
@@ -58,8 +63,8 @@ Open the [interactive storage calculator](http://127.0.0.1:8765/static/storage-c
 | Path | Contents |
 |---|---|
 | `data/videos/` | Original videos. [Demo footage sources and licenses](VIDEO_SOURCES.md). |
-| `data/model/` | Pinned [Google SigLIP 2 Base 224](https://huggingface.co/google/siglip2-base-patch16-224) weights and processor files under Apache 2.0. |
-| `data/index/metadata.sqlite3` | Relative filenames, source fingerprints, index settings, shard IDs, timestamps in microseconds, and storage statistics. |
+| `data/model/` | Pinned [Google SigLIP 2 Base 224](https://huggingface.co/google/siglip2-base-patch16-224) weights and processor files under Apache 2.0, plus [YOLO-World v2](https://github.com/ultralytics/ultralytics) detector weights. |
+| `data/index/metadata.sqlite3` | Relative filenames, source fingerprints, index settings, shard IDs, timestamps in microseconds, object detections table, and storage statistics. |
 | `data/index/shards/` | One NumPy Float16 matrix per indexed video. Each row is a 768-dimensional L2-normalized frame embedding. JPEG thumbnails and H.264 playback copies are stored alongside their matrices. |
 
 The embedding payload is 1,536 bytes per frame, about 5.27 MiB per hour at 1 FPS, before SQLite, thumbnails, or playback copies. At search time, vectors are cast to Float32 and compared against normalized text embeddings with exact cosine similarity, including their norms after Float16 quantization. Consecutive samples close enough in time merge into one segment. By default, the search shows segments within 0.045 cosine of the best eligible frame.

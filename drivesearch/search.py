@@ -5,7 +5,19 @@ import time
 import numpy as np
 
 from .config import MODEL_KEY
+from .detector import VOCABULARY
 from .weather import weather_intent, weather_prompts, weather_scores
+
+
+def query_labels(query):
+    query_lower = query.lower()
+    detected = []
+    for word in VOCABULARY:
+        if word in query_lower:
+            detected.append(word)
+        elif word + "s" in query_lower:
+            detected.append(word)
+    return list(dict.fromkeys(detected))
 
 
 def cosine(vectors, query):
@@ -51,6 +63,7 @@ def search(store, encoder, query, limit=24, minimum=None):
         return {"results": [], "frames": 0, "encode_ms": 0, "search_ms": 0, "elapsed_ms": 0}
 
     weather, standalone = weather_intent(query)
+    labels = query_labels(query)
     if weather:
         embedding = encoder.text_batch(weather_prompts(weather, None if standalone else query))
     else:
@@ -66,6 +79,14 @@ def search(store, encoder, query, limit=24, minimum=None):
             scores = cosine(vectors, embedding)
             if weather:
                 scores = weather_scores(scores, weather, standalone)
+            if labels:
+                matching = store.matching_ordinals(row["id"], labels, db)
+                if matching is not None:
+                    mask = np.zeros(len(scores), dtype=bool)
+                    for o in matching:
+                        if o < len(mask):
+                            mask[o] = True
+                    scores = np.where(mask, scores, -np.inf)
             candidates.append((row, scores))
             top = max(top, float(scores.max()))
         cutoff = top - 0.045 if minimum is None else minimum

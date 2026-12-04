@@ -9,3 +9,5 @@ torchvision==0.24.1
 transformers==4.57.3
 uvicorn==0.38.0
 httpx==0.28.1
+ultralytics>=8.1.0
+
