@@ -56,9 +56,9 @@ class StoreTest(unittest.TestCase):
         row = self.publish("det_shard", 1, [0, 1_000_000, 2_000_000])
         video_id = row["id"]
         detections = [
-            (1, "pedestrian", 1, 0.85),
-            (2, "car", 2, 0.90),
-            (2, "pedestrian", 1, 0.75),
+            (1, "pedestrian", 0.85, 0.1, 0.2, 0.3, 0.4),
+            (2, "car", 0.90, 0.2, 0.3, 0.5, 0.6),
+            (2, "pedestrian", 0.75, 0.4, 0.5, 0.6, 0.7),
         ]
         self.store.publish({
             "path": self.source.name, "size": self.stat.st_size, "modified": self.stat.st_mtime_ns,
@@ -71,3 +71,7 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(self.store.matching_ordinals(video_id, ["car"], db), {2})
             self.assertEqual(self.store.matching_ordinals(video_id, ["pedestrian", "car"], db), {2})
             self.assertEqual(self.store.matching_ordinals(video_id, ["bicycle"], db), set())
+        boxes = self.store.frame_boxes(video_id, 1)
+        self.assertEqual(len(boxes), 1)
+        self.assertEqual(boxes[0]["label"], "pedestrian")
+        self.assertEqual(boxes[0]["box"], [0.1, 0.2, 0.3, 0.4])

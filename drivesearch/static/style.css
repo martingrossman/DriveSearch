@@ -58,6 +58,13 @@ h2 { font-size: 15px; font-weight: 650; letter-spacing: -.015em; }
 #match-time { color: var(--accent); }
 .screen { aspect-ratio: 16 / 9; background: #0c0f0d; position: relative; }
 .screen video { position: absolute; inset: 0; height: 100%; width: 100%; }
+.screen canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+.player-top-actions { display: flex; align-items: center; gap: 8px; }
+.pill { padding: 4px 8px; font-size: 11px; font-weight: 600; cursor: pointer; border-radius: 6px; }
+.pill[aria-pressed="true"] { background: #26382b; border-color: #528c61; color: var(--accent); }
+.pill[aria-pressed="false"] { opacity: 0.6; }
+.result-boxes { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.box-chip { font-size: 10px; font-family: ui-monospace, monospace; padding: 1px 5px; border-radius: 4px; background: #262e28; color: #a4c4a8; border: 1px solid #3c4a3f; }
 .empty-screen { height: 100%; display: grid; place-content: center; text-align: center; justify-items: center; gap: 8px; background: radial-gradient(ellipse at center, #202a23, #101411 72%); color: #dbe5d9; padding: 16px; }
 .empty-screen small { color: var(--muted); }
 .preview-mark { width: 48px; height: 39px; border: 1px solid #627262; border-radius: 8px; display: grid; place-items: center; margin-bottom: 7px; }

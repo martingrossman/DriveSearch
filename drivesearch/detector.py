@@ -41,27 +41,25 @@ class Detector:
             self.model = YOLO("yolov8s-worldv2.pt")
         self.model.set_classes(VOCABULARY)
 
-    def detect_batch(self, images: List[Any], conf: float = 0.15) -> List[Dict[str, tuple[int, float]]]:
+    def detect_batch(self, images: List[Any], conf: float = 0.20) -> List[List[Dict[str, Any]]]:
         self._load()
         results = self.model.predict(images, conf=conf, device=self.device, verbose=False)
         batch_detections = []
         for result in results:
-            counts = {}
-            max_confs = {}
-            for box in result.boxes:
-                cls_id = int(box.cls[0])
-                label = self.model.names[cls_id]
-                confidence = float(box.conf[0])
-                counts[label] = counts.get(label, 0) + 1
-                max_confs[label] = max(max_confs.get(label, 0.0), confidence)
-
-            # Map person to pedestrian seamlessly
-            if "person" in counts and "pedestrian" not in counts:
-                counts["pedestrian"] = counts["person"]
-                max_confs["pedestrian"] = max_confs["person"]
-
-            batch_detections.append({
-                label: (counts[label], max_confs[label])
-                for label in counts
-            })
+            boxes_data = []
+            if result.boxes is not None and len(result.boxes):
+                xyxyn = result.boxes.xyxyn.cpu().numpy()
+                for i, box in enumerate(result.boxes):
+                    cls_id = int(box.cls[0])
+                    label = self.model.names[cls_id]
+                    if label == "person":
+                        label = "pedestrian"
+                    confidence = round(float(box.conf[0]), 4)
+                    coords = [round(float(c), 4) for c in xyxyn[i]]
+                    boxes_data.append({
+                        "label": label,
+                        "confidence": confidence,
+                        "box": coords,
+                    })
+            batch_detections.append(boxes_data)
         return batch_detections

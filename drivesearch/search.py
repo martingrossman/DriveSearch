@@ -103,6 +103,8 @@ def search(store, encoder, query, limit=24, minimum=None):
                     "end": min(row["duration"], stamps[end] / 1e6 + 1 / row["fps"]),
                     "time": stamps[best] / 1e6, "score": float(scores[best]),
                     "thumbnail": f"{prefix}/frame/{best}", "video": f"{prefix}/video",
+                    "video_id": row["id"], "shard": row["shard"], "ordinal": best,
+                    "boxes": store.frame_boxes(row["id"], best, db),
                 })
     segments.sort(key=lambda hit: (-hit["score"], hit["filename"], hit["time"]))
     finished = time.perf_counter()

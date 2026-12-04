@@ -115,6 +115,13 @@ def create_app(store=None, encoder=None):
             state.job = state.executor.submit(run)
         return {"accepted": True}
 
+    @app.get("/api/boxes/{video_id}/{ordinal}")
+    def boxes(request: Request, video_id: int, ordinal: int):
+        return {
+            "video_id": video_id, "ordinal": ordinal,
+            "boxes": request.app.state.store.frame_boxes(video_id, ordinal),
+        }
+
     @app.api_route("/media/{video_id}/{shard}/video", methods=["GET", "HEAD"])
     def video(request: Request, video_id: int, shard: str):
         return MediaResponse(request.app.state.store, video_id, shard)

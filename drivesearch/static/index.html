@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#111414">
   <title>DriveSearch</title>
-  <link rel="stylesheet" href="/static/style.css">
-  <script src="/static/app.js" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=2.0">
+  <script src="/static/app.js?v=2.0" defer></script>
 </head>
 <body>
   <header class="top">
@@ -45,7 +45,10 @@
       <section class="player-panel" aria-labelledby="player-heading">
         <div class="section-top">
           <h2 id="player-heading">Preview</h2>
-          <span id="match-time" class="mono" hidden></span>
+          <div class="player-top-actions">
+            <button type="button" id="toggle-boxes" class="subtle pill" title="Toggle object bounding boxes" aria-pressed="true">⛶ Boxes: ON</button>
+            <span id="match-time" class="mono" hidden></span>
+          </div>
         </div>
         <div class="screen">
           <div class="empty-screen" id="empty-screen">
@@ -54,6 +57,7 @@
             <small id="empty-note">Search and select a moment to play it.</small>
           </div>
           <video id="player" controls playsinline preload="metadata" hidden></video>
+          <canvas id="box-canvas" hidden></canvas>
         </div>
         <div class="now-playing" id="now-playing" hidden>
           <div>
@@ -105,7 +109,11 @@
   <template id="result-template">
     <li><button class="result" type="button">
       <span class="thumb"><img alt="" loading="lazy"><span class="stamp mono"></span></span>
-      <span class="result-content"><span class="result-name"></span><span class="result-range mono"></span></span>
+      <span class="result-content">
+        <span class="result-name"></span>
+        <span class="result-range mono"></span>
+        <span class="result-boxes"></span>
+      </span>
       <span class="result-score mono"></span>
     </button></li>
   </template>

@@ -3,9 +3,35 @@
 const $ = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat();
 const player = $("player");
+const boxCanvas = $("box-canvas");
+const ctx = boxCanvas ? boxCanvas.getContext("2d") : null;
 let selected = null;
 let searchRequest = null;
 let autoSearch = true;
+let showBoxes = true;
+let currentDrawnBoxes = [];
+const boxCache = new Map();
+
+const LABEL_COLORS = {
+  pedestrian: "#10b981",
+  person: "#10b981",
+  car: "#06b6d4",
+  truck: "#f59e0b",
+  bus: "#f97316",
+  "traffic light": "#eab308",
+  "stop sign": "#ef4444",
+  motorcycle: "#ec4899",
+  bicycle: "#d946ef",
+  dog: "#a855f7",
+  "traffic cone": "#f97316",
+  "police car": "#3b82f6",
+  ambulance: "#ef4444",
+  "fire truck": "#dc2626",
+};
+
+function getColor(label) {
+  return LABEL_COLORS[(label || "").toLowerCase()] || "#38bdf8";
+}
 
 function timecode(seconds, detailed = false) {
   const ms = Math.max(0, Math.round(seconds * 1000));
@@ -43,6 +69,93 @@ async function request(path, options) {
   return response.json();
 }
 
+function getVideoActiveRect() {
+  const container = player.getBoundingClientRect();
+  const cW = Math.round(container.width) || player.clientWidth || 640;
+  const cH = Math.round(container.height) || player.clientHeight || 360;
+  const vW = player.videoWidth || 16;
+  const vH = player.videoHeight || 9;
+  const cRatio = cW / cH;
+  const vRatio = vW / vH;
+  let w = cW;
+  let h = cH;
+  let x = 0;
+  let y = 0;
+  if (cRatio > vRatio) {
+    w = Math.round(cH * vRatio);
+    x = Math.round((cW - w) / 2);
+  } else if (cRatio < vRatio) {
+    h = Math.round(cW / vRatio);
+    y = Math.round((cH - h) / 2);
+  }
+  return { cW, cH, x, y, w, h };
+}
+
+function drawBoxes(boxes) {
+  currentDrawnBoxes = boxes || [];
+  if (!boxCanvas || !ctx) return;
+  if (!showBoxes || !boxes || !boxes.length || player.hidden) {
+    boxCanvas.hidden = true;
+    ctx.clearRect(0, 0, boxCanvas.width, boxCanvas.height);
+    return;
+  }
+  boxCanvas.hidden = false;
+
+  requestAnimationFrame(() => {
+    const { cW, cH, x, y, w, h } = getVideoActiveRect();
+    if (boxCanvas.width !== cW || boxCanvas.height !== cH) {
+      boxCanvas.width = cW;
+      boxCanvas.height = cH;
+    } else {
+      ctx.clearRect(0, 0, cW, cH);
+    }
+
+    for (const item of boxes) {
+      const [x1, y1, x2, y2] = item.box;
+      const bx = Math.round(x + x1 * w);
+      const by = Math.round(y + y1 * h);
+      const bw = Math.max(3, Math.round((x2 - x1) * w));
+      const bh = Math.max(3, Math.round((y2 - y1) * h));
+      const color = getColor(item.label);
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.5;
+      ctx.fillStyle = color + "26";
+      ctx.strokeRect(bx, by, bw, bh);
+      ctx.fillRect(bx, by, bw, bh);
+
+      const text = `${item.label} ${Math.round(item.confidence * 100)}%`;
+      ctx.font = "bold 11px ui-monospace, monospace";
+      const textWidth = ctx.measureText(text).width;
+      const tagH = 17;
+      const tagY = Math.max(0, by - tagH);
+      ctx.fillStyle = color;
+      ctx.fillRect(bx, tagY, textWidth + 8, tagH);
+      ctx.fillStyle = "#0c0f0d";
+      ctx.fillText(text, bx + 4, tagY + 12);
+    }
+  });
+}
+
+async function updatePlayerBoxes() {
+  if (!selected || !showBoxes || player.hidden) return;
+  const ord = Math.round(player.currentTime * (selected.fps || 1.0));
+  const key = `${selected.video_id}:${ord}`;
+  if (boxCache.has(key)) {
+    drawBoxes(boxCache.get(key));
+    return;
+  }
+  try {
+    const data = await request(`/api/boxes/${selected.video_id}/${ord}`);
+    boxCache.set(key, data.boxes || []);
+    if (selected && Math.round(player.currentTime * (selected.fps || 1.0)) === ord) {
+      drawBoxes(data.boxes || []);
+    }
+  } catch {
+    drawBoxes([]);
+  }
+}
+
 function loadMatch(hit, button, play) {
   selected = hit;
   document.querySelectorAll(".result[aria-current]").forEach((item) => item.removeAttribute("aria-current"));
@@ -62,6 +175,12 @@ function loadMatch(hit, button, play) {
     player.src = hit.video + "#t=" + hit.time;
   }
   player.currentTime = hit.time;
+  if (hit.boxes && hit.boxes.length) {
+    boxCache.set(`${hit.video_id}:${hit.ordinal}`, hit.boxes);
+    drawBoxes(hit.boxes);
+  } else {
+    updatePlayerBoxes();
+  }
   if (play) {
     player.play().catch((error) => {
       if (error.name !== "AbortError" && error.name !== "NotAllowedError") {
@@ -91,6 +210,7 @@ function renderResults(data) {
     $("empty-screen").hidden = false;
     player.hidden = true;
     player.pause();
+    drawBoxes([]);
     selected = null;
     return;
   }
@@ -104,6 +224,25 @@ function renderResults(data) {
     item.querySelector(".result-range").textContent = timecode(hit.start) + "–" + timecode(hit.end);
     item.querySelector(".result-score").textContent = hit.score.toFixed(3);
     item.querySelector(".result-score").title = "Cosine similarity";
+
+    const boxesContainer = item.querySelector(".result-boxes");
+    if (boxesContainer && hit.boxes && hit.boxes.length) {
+      const summary = {};
+      for (const b of hit.boxes) {
+        if (!summary[b.label] || b.confidence > summary[b.label]) {
+          summary[b.label] = b.confidence;
+        }
+      }
+      for (const [lbl, conf] of Object.entries(summary)) {
+        const chip = document.createElement("span");
+        chip.className = "box-chip";
+        chip.textContent = `${lbl} ${Math.round(conf * 100)}%`;
+        chip.style.borderColor = getColor(lbl) + "88";
+        chip.style.color = getColor(lbl);
+        boxesContainer.append(chip);
+      }
+    }
+
     button.title = hit.filename;
     button.setAttribute("aria-label", "Play match " + (rank + 1) + ", " + filename + ", at " + timecode(hit.time, true));
     button.addEventListener("click", () => loadMatch(hit, button, true));
@@ -232,6 +371,35 @@ $("replay").addEventListener("click", () => {
     player.currentTime = selected.time;
     player.play().catch(() => {});
   }
+});
+$("toggle-boxes")?.addEventListener("click", () => {
+  showBoxes = !showBoxes;
+  const btn = $("toggle-boxes");
+  btn.setAttribute("aria-pressed", String(showBoxes));
+  btn.textContent = showBoxes ? "⛶ Boxes: ON" : "⛶ Boxes: OFF";
+  if (!showBoxes) {
+    drawBoxes([]);
+  } else {
+    updatePlayerBoxes();
+  }
+});
+
+player.addEventListener("timeupdate", updatePlayerBoxes);
+player.addEventListener("seeked", updatePlayerBoxes);
+player.addEventListener("pause", updatePlayerBoxes);
+player.addEventListener("loadedmetadata", () => {
+  if (currentDrawnBoxes.length) drawBoxes(currentDrawnBoxes);
+  else updatePlayerBoxes();
+});
+player.addEventListener("loadeddata", () => {
+  if (currentDrawnBoxes.length) drawBoxes(currentDrawnBoxes);
+  else updatePlayerBoxes();
+});
+player.addEventListener("canplay", () => {
+  if (currentDrawnBoxes.length) drawBoxes(currentDrawnBoxes);
+});
+window.addEventListener("resize", () => {
+  if (currentDrawnBoxes.length) drawBoxes(currentDrawnBoxes);
 });
 player.addEventListener("error", () => {
   showMessage("playback-message", "This video is unavailable. Refresh the index if the file changed.");

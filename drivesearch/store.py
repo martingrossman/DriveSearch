@@ -92,10 +92,13 @@ CREATE TABLE IF NOT EXISTS detections (
     video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
     ordinal INTEGER NOT NULL,
     label TEXT NOT NULL,
-    count INTEGER NOT NULL,
-    max_confidence REAL NOT NULL,
-    PRIMARY KEY (video_id, ordinal, label)
-) WITHOUT ROWID;
+    confidence REAL NOT NULL,
+    x1 REAL NOT NULL,
+    y1 REAL NOT NULL,
+    x2 REAL NOT NULL,
+    y2 REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_detections_lookup ON detections(video_id, ordinal);
 CREATE INDEX IF NOT EXISTS idx_detections_label ON detections(label, video_id, ordinal);
 """
 
@@ -112,6 +115,9 @@ class Store:
         with self.lock("assets"):
             with self.connect() as db:
                 db.execute("PRAGMA journal_mode = WAL")
+                cols = [r[1] for r in db.execute("PRAGMA table_info(detections)").fetchall()]
+                if cols and "x1" not in cols:
+                    db.execute("DROP TABLE detections")
                 db.executescript(SCHEMA)
 
     @contextmanager
@@ -158,6 +164,22 @@ class Store:
         )
         return {r[0] for r in cursor}
 
+    def frame_boxes(self, video_id, ordinal, db=None):
+        query = "SELECT label, confidence, x1, y1, x2, y2 FROM detections WHERE video_id = ? AND ordinal = ?"
+        if db is not None:
+            rows = db.execute(query, (video_id, ordinal)).fetchall()
+        else:
+            with self.connect() as conn:
+                rows = conn.execute(query, (video_id, ordinal)).fetchall()
+        return [
+            {
+                "label": r[0],
+                "confidence": round(float(r[1]), 3),
+                "box": [round(float(r[2]), 4), round(float(r[3]), 4), round(float(r[4]), 4), round(float(r[5]), 4)],
+            }
+            for r in rows
+        ]
+
     def publish(self, row, timestamps, detections=None):
         keys = tuple(row)
         columns = ", ".join(keys)
@@ -181,8 +203,9 @@ class Store:
                 db.execute("DELETE FROM detections WHERE video_id = ?", (video_id,))
                 if detections:
                     db.executemany(
-                        "INSERT INTO detections VALUES (?, ?, ?, ?, ?)",
-                        ((video_id, ordinal, label, count, conf) for ordinal, label, count, conf in detections),
+                        "INSERT INTO detections VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        ((video_id, ordinal, label, conf, x1, y1, x2, y2)
+                         for ordinal, label, conf, x1, y1, x2, y2 in detections),
                     )
             if previous:
                 shutil.rmtree(self.shards / previous["shard"], ignore_errors=True)

@@ -53,10 +53,10 @@ def index_video(store, encoder, path, key, fps, batch_size, signature, update, d
                 batches.append(encoder.images(images))
                 if detector:
                     batch_det = detector.detect_batch(images)
-                    for offset, det_map in enumerate(batch_det):
+                    for offset, boxes_list in enumerate(batch_det):
                         ord_idx = start_ordinal + offset
-                        for label, (count, conf) in det_map.items():
-                            detections.append((ord_idx, label, count, conf))
+                        for item in boxes_list:
+                            detections.append((ord_idx, item["label"], item["confidence"], *item["box"]))
                 start_ordinal = len(timestamps)
                 images.clear()
                 update(len(timestamps), stamp / 1e6, media.duration, "Embedding frames")
@@ -64,10 +64,10 @@ def index_video(store, encoder, path, key, fps, batch_size, signature, update, d
             batches.append(encoder.images(images))
             if detector:
                 batch_det = detector.detect_batch(images)
-                for offset, det_map in enumerate(batch_det):
+                for offset, boxes_list in enumerate(batch_det):
                     ord_idx = start_ordinal + offset
-                    for label, (count, conf) in det_map.items():
-                        detections.append((ord_idx, label, count, conf))
+                    for item in boxes_list:
+                        detections.append((ord_idx, item["label"], item["confidence"], *item["box"]))
         if not timestamps:
             raise ValueError("No timestamped video frames could be decoded.")
 
