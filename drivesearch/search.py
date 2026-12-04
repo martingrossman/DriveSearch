@@ -17,7 +17,15 @@ def query_labels(query):
             detected.append(word)
         elif word + "s" in query_lower:
             detected.append(word)
-    return list(dict.fromkeys(detected))
+    mapped = []
+    for word in detected:
+        if word in ("oncoming car", "vehicle"):
+            mapped.append("car")
+        elif word == "person":
+            mapped.append("pedestrian")
+        else:
+            mapped.append(word)
+    return list(dict.fromkeys(mapped))
 
 
 def cosine(vectors, query):

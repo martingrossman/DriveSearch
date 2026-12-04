@@ -29,3 +29,19 @@ class MediaTest(unittest.TestCase):
             proxy = probe(output)
             self.assertTrue(proxy.direct)
             self.assertAlmostEqual(proxy.duration, media.duration, places=1)
+
+    def test_parquet_media_support(self):
+        parquet_path = Path("data/prq/20250910_050847_split-008_cam2.parquet")
+        if not parquet_path.exists():
+            raise unittest.SkipTest("Parquet test file not found")
+        media = probe(parquet_path)
+        self.assertFalse(media.direct)
+        self.assertAlmostEqual(media.duration, 60.0, delta=0.5)
+        samples = []
+        for stamp, img in frames(parquet_path, media, fps=1.0):
+            samples.append((stamp, img))
+            if len(samples) >= 3:
+                break
+        self.assertEqual(len(samples), 3)
+        self.assertEqual(samples[0][0], 0)
+        self.assertLessEqual(max(samples[0][1].size), 1280)

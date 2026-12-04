@@ -17,5 +17,5 @@ STATIC = ROOT / "drivesearch" / "static"
 SOURCES = ROOT / "scripts" / "video_sources.json"
 DEFAULT_FPS = 1.0
 MIN_FPS = 0.1
-MAX_FPS = 10.0
+MAX_FPS = 60.0
 DIM = 768

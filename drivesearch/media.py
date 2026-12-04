@@ -10,7 +10,7 @@ import imageio_ffmpeg
 from PIL import Image
 
 EXTENSIONS = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".ogv", ".ogg",
-              ".mts", ".m2ts", ".mpg", ".mpeg", ".wmv", ".ts"}
+              ".mts", ".m2ts", ".mpg", ".mpeg", ".wmv", ".ts", ".parquet"}
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,11 @@ class Media:
 
 
 def probe(path: Path) -> Media:
+    if path.suffix.lower() == ".parquet":
+        from .camera_reader import CameraReader
+        with CameraReader(path) as reader:
+            return Media(max(0.0, reader.duration), 0, False)
+
     with av.open(str(path)) as container:
         videos = [s for s in container.streams.video if not (s.disposition & type(s.disposition).attached_pic)]
         if not videos:
@@ -45,6 +50,12 @@ def probe(path: Path) -> Media:
 
 def frames(path: Path, media: Media, fps: float):
     """Yield the first decoded frame at or after each sampling boundary."""
+    if path.suffix.lower() == ".parquet":
+        from .camera_reader import CameraReader
+        with CameraReader(path) as reader:
+            yield from reader.frames(fps=fps, max_dim=1280, relative=True)
+        return
+
     with av.open(str(path)) as container:
         stream = container.streams[media.video_stream]
         stream.codec_context.thread_count = 4
@@ -75,6 +86,12 @@ def frames(path: Path, media: Media, fps: float):
 
 
 def make_proxy(source: Path, media: Media, destination: Path):
+    if source.suffix.lower() == ".parquet":
+        from .camera_reader import CameraReader
+        with CameraReader(source) as reader:
+            reader.export_video(destination, max_dim=1920)
+        return
+
     # Keep a browser-compatible copy beside its embeddings; leave the input untouched.
     cmd = [
         imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",

@@ -11,9 +11,9 @@ from .config import MODEL_DIR
 log = logging.getLogger(__name__)
 
 VOCABULARY = [
-    "pedestrian", "person", "car", "truck", "bus", "bicycle",
+    "pedestrian", "person", "car", "vehicle", "truck", "bus", "bicycle",
     "motorcycle", "traffic light", "stop sign", "dog",
-    "traffic cone", "police car", "ambulance", "fire truck"
+    "traffic cone", "police car", "ambulance", "fire truck", "oncoming car"
 ]
 
 
@@ -41,9 +41,9 @@ class Detector:
             self.model = YOLO("yolov8s-worldv2.pt")
         self.model.set_classes(VOCABULARY)
 
-    def detect_batch(self, images: List[Any], conf: float = 0.20) -> List[List[Dict[str, Any]]]:
+    def detect_batch(self, images: List[Any], conf: float = 0.12) -> List[List[Dict[str, Any]]]:
         self._load()
-        results = self.model.predict(images, conf=conf, device=self.device, verbose=False)
+        results = self.model.predict(images, conf=conf, imgsz=1280, device=self.device, verbose=False)
         batch_detections = []
         for result in results:
             boxes_data = []
@@ -54,6 +54,8 @@ class Detector:
                     label = self.model.names[cls_id]
                     if label == "person":
                         label = "pedestrian"
+                    elif label in ("vehicle", "oncoming car", "van", "automobile"):
+                        label = "car"
                     confidence = round(float(box.conf[0]), 4)
                     coords = [round(float(c), 4) for c in xyxyn[i]]
                     boxes_data.append({
