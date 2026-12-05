@@ -14,6 +14,8 @@ VOCABULARY = [
     "traffic cone", "police car", "ambulance", "fire truck"
 ]
 
+VEHICLES = {"car", "truck", "bus", "motorcycle", "ambulance", "police car", "fire truck"}
+
 DETECTOR_MODES = ("single", "fog")
 
 

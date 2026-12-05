@@ -148,6 +148,29 @@ class ReviewDecisionTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT revision,updated_at FROM decision_history").fetchall(),
                              [(4, "2026-12-01T10:00:00Z")])
 
+    def test_weak_vehicle_filter_and_durable_decision(self):
+        def publish_candidates(shard):
+            video = self.store.rows()[self.path.name]["id"]
+            with self.store.connect() as db:
+                db.execute("INSERT INTO weak_vehicle_runs VALUES (?,?,1)", (video,shard))
+                db.executemany("INSERT INTO weak_vehicle_boxes VALUES (?,?,?,?,?,?,?,?,?)", [
+                    (video,0,"car",.19,.1,.2,.3,.4,"adjacent detection"),
+                    (video,0,"truck",.13,.6,.2,.8,.4,"")])
+
+        publish_candidates("first")
+        frame = self.page(model="candidates")["items"][0]
+        self.assertEqual([(b["label"],b["support"]) for b in frame["boxes"]], [("car","adjacent detection")])
+        self.assertEqual(self.page(model="candidates",support="unsupported")["items"][0]["boxes"][0]["label"], "truck")
+        self.save(frame, frame["boxes"][0], "relabeled", "van").raise_for_status()
+        self.assertEqual(self.page(model="candidates", status="pending")["total"], 0)
+        self.assertEqual(self.page(status="relabeled")["total"], 0)
+        self.assertEqual(self.client.get("/api/review/report").json()["in_index"], 1)
+        self.publish("second")
+        self.assertEqual(self.page(model="candidates")["total"], 0)
+        publish_candidates("second")
+        saved = self.page(model="candidates",status="relabeled")["items"][0]["boxes"][0]
+        self.assertEqual((saved["corrected_label"], saved["revision"]), ("van",1))
+
     def test_failed_write_rolls_back_both_files(self):
         with self.store.connect() as db:
             db.execute("""CREATE TRIGGER simulate_full_disk BEFORE INSERT ON review_decision_cache

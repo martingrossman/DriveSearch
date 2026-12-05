@@ -170,10 +170,11 @@ class Store:
                 db.executescript(SCHEMA)
                 if self.review:
                     from .review import SCHEMA as REVIEW_SCHEMA
-                    from . import annotations
+                    from . import annotations, object_tracks, weak_vehicles
                     annotations.initialize(db, self.annotations)
                     db.commit()
-                    db.executescript(REVIEW_SCHEMA)
+                    db.executescript(REVIEW_SCHEMA + object_tracks.SCHEMA + weak_vehicles.SCHEMA)
+                    object_tracks.backfill(db)
 
     @contextmanager
     def connect(self):
@@ -344,7 +345,9 @@ class Store:
                     )
                 self.save_headlights(db, video_id, row["shard"], headlights)
                 if self.review:
+                    from . import object_tracks
                     from .review import publish_evidence
+                    object_tracks.rebuild(db, video_id)
                     publish_evidence(db, video_id, self.videos / row["path"], row, timestamps, review_scores)
                     if box_evidence is None:
                         db.execute("DELETE FROM review_verification WHERE video_id=?", (video_id,))

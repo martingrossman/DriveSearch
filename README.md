@@ -99,6 +99,18 @@ Port 8768 is the review address used in the examples below. An updated DriveSear
 
 Each decision saves immediately. The pending queue advances to the next matching box, then to the next frame. Reopen the same queue to continue. To inspect earlier decisions, choose **Relabeled** or **False positive** under **Review status** and filter by the original predicted class.
 
+#### Review cars and trucks that fell below the detector threshold
+
+Choose **Evidence → Weak vehicle candidates** or open [the pending candidate queue](http://127.0.0.1:8768/review?view=candidates). The default filter shows proposals with a matching car or truck box in an adjacent sample, or a tracked headlight or taillight pair at the current timestamp. Each candidate lists its supporting evidence. Choose **No supporting evidence** to inspect isolated proposals. The gallery counts frames, and each frame can contain several candidates.
+
+In Parquet fog mode the local YOLO detector runs on a contrast-enhanced 1280-pixel view and keeps additional car and truck scores from 0.12 up to, but excluding, 0.20 for review. The extra pass skips boxes overlapping an existing vehicle or a higher-scoring candidate by at least 0.40 IoU. Adjacent boxes must agree on class and overlap by at least 0.40 IoU within the allowed time gap (0.75 seconds at 2 FPS). A lamp pair must fit the candidate and be unexplained by existing vehicle boxes. Repeated reflections can satisfy these rules, so a supported box still needs a decision.
+
+Use the same **Correct**, **Change class**, **False positive** and **Undo** controls. Decisions go into the durable annotation database. The review index exposes them through `review_weak_predictions`. Automatic search and object tracking continue to use accepted detector boxes. New recordings and older fog indices get this extra pass on a normal incremental run.
+
+```bash
+.venv/bin/python -m drivesearch index --fps 2 --detector-mode fog
+```
+
 #### Where your annotations are saved
 
 After **Saved** appears, the decision is in `data/annotations/prq.sqlite3`, outside the generated search index. Each edit, undo, or reset adds a revision. The original prediction, score, box, recording identity, timestamp and previous decisions remain available. Concurrent edits from two tabs are checked against the last saved revision.
@@ -121,6 +133,41 @@ Open **Annotation report & backup** to see how many decisions are saved, how man
 Use reviewed boxes to compare detector settings on the same scenes. Check that a change removes known cone false alarms while keeping the cones you confirmed. For an independent check, hold out whole recordings before tuning. These counts describe the boxes you chose to review. Measuring missed cars also requires marking visible cars that received no box on a set of fully reviewed frames. The current editor reviews existing boxes.
 
 Manual decisions update the review gallery and report immediately. Search and playback use the indexed model predictions. Saving a decision does not train YOLO or SigLIP.
+
+#### Follow a vehicle or pedestrian through a recording
+
+Open **Detection review → Evidence → Object tracks** and choose a class. A solid green box is an accepted detector observation. A dashed amber box is a position estimated for one missed sample. Select **Estimated only** to inspect gaps, or open a frame and select **Follow track**. The arrows then step through samples of that one track. IDs are local to a recording and its current tracking run.
+
+The tracker links same-class car, truck, bus, pedestrian, motorcycle, bicycle and emergency-vehicle detections at the indexed sampling rate (currently 2 FPS). It uses box overlap, recent motion and capture timestamps. An association must be the unambiguous best match in both directions. For a narrow pedestrian moving beyond the previous box, the tracker can use a third measured box to confirm motion. After consecutive observations, a returning detection can support interpolation across one missing sample when the complete gap is at most 1.25 seconds. Isolated detections and trailing disappearances remain available in the YOLO view.
+
+Tracks are generated locally on the CPU from existing detections and stored in `object_track_runs` and `object_track_samples` inside the review index. Opening the updated server builds missing tracks. Replacing detections rebuilds the affected recording. Manual review decisions belong to individual detector boxes. The tracking view provides read-only evidence and estimates do not enter object search. The 10 FPS lamp tracker continues to provide separate evidence.
+
+#### Compare detector improvements against your reviews
+
+Run this local experiment to try a second class prediction on existing YOLO traffic-cone and bus boxes. It reads the review index and writes a timestamped report to `data/experiments/detector-comparison.html`. Run it again after adding corrections to refresh the report.
+
+```bash
+.venv/bin/python -m drivesearch compare-detector --include-pending
+```
+
+Open **Detection review → Annotation report & backup → Compare detector predictions**. The report shows a crop of each box, the original class, the candidate class and your saved decision. **Review box** opens the matching detection in the editor. Only an explicit edit in that editor saves a human decision. Omit `--include-pending` for a faster comparison on reviewed boxes only.
+
+SigLIP 2 and the local CLIP ViT-B/32 image encoder each see crops at 1.3× and 2.2× the box’s longer side. Each encoder averages cosine scores across the prompts for a class and the two views. A cone can switch to a traffic pole or vehicle lamp. A bus can switch to a truck, with passenger car as a competing class. Both encoders must select the same alternative and each must lead its runner-up by at least 0.005. The report scores classification on the reviewed boxes. Measuring missed vehicles requires labeling objects that never received a box.
+
+For comparisons across drives, pass `--development-recording FILENAME` once for every clip from the drive used to adjust the rule. The report separates these clips from the other recordings. The command uses the available local device. Pass `--device mps` from Mac Terminal to request Apple GPU inference.
+
+#### Compare scene retrieval models on your footage
+
+The local `compare-scenes` experiment compares the production SigLIP 2 Base 224 encoder, the variable-aspect-ratio SigLIP 2 Base NaFlex encoder, and Salesforce BLIP's image–text matching head. All three receive the same original RGB frames and text. Both SigLIP models rank by image/text cosine. BLIP scores each image with each query and ranks by the difference between its match and mismatch logits. Score magnitudes are specific to each model. The live weather rules and YOLO detections are outside this comparison.
+
+```bash
+HF_HOME="$PWD/.tools/huggingface" .venv/bin/python -m drivesearch compare-scenes --download
+.venv/bin/python -m drivesearch compare-scenes --query "oncoming headlights glowing in fog"
+```
+
+The first command downloads pinned experimental weights into `data/experiments/`. Later runs work offline. The experiment samples up to four frames per indexed Parquet and available indexed demo recording. Set `--samples-per-recording` to change that number. View the ranked thumbnails at [Compare scene search models](http://127.0.0.1:8768/review/scene-comparison), also linked under **Annotation report & backup**. The report is replaced on each successful run.
+
+For scored comparisons, pass `--judgments path/to/decisions.json`. The shape is `{"recording.parquet":{"2500085":{"exact query text":true}}}`, keyed by relative recording path and timestamp in microseconds. Include a boolean for every evaluation frame and query. Repeat `--development-recording PATH` for clips from drives used during development to exclude them from rankings. The report shows the number of available positives and the number retrieved in the top ten. Zero available positives means that query cannot measure retrieval of a positive example. These experiment judgments are separate from manual object-box annotations.
 
 ### How fog-mode review verifies boxes
 
@@ -189,6 +236,8 @@ Open the [interactive storage calculator](http://127.0.0.1:8765/static/storage-c
 The embedding payload is 1,536 bytes per frame, about 5.27 MiB per hour at 1 FPS, before SQLite, thumbnails, or playback copies. At search time, vectors are cast to Float32 and compared against normalized text embeddings with exact cosine similarity, including their norms after Float16 quantization. Consecutive samples close enough in time merge into one segment. By default, the search shows segments within 0.045 cosine of the best eligible frame.
 
 Weather queries for clear skies, sunshine, fog, snow, and rain compare visual evidence against competing conditions. Short queries rank by the strongest matching weather description. Queries that include other details rank the eligible frames by the full description. Weak matches can yield an empty result. **Snow** includes snowfall and snow on the ground.
+
+**Sun**, **sunny**, **sunlight**, and **sunshine** all search for a scene lit by the sun. A frame qualifies when the sunlight score exceeds competing descriptions, including headlights glowing in fog, twilight, and overcast skies. A recording containing headlights can still match if the scene also shows strong evidence of sunshine. Use **Oncoming headlights** to search for tracked headlight pairs.
 
 Frames are encoded on MPS with Float16 model weights and normalized in Float32 before storage. On Macs with MPS, the launcher selects MPS. Set `DRIVESEARCH_DEVICE=cpu` to run a CPU comparison. Unsupported MPS operations can use PyTorch's CPU fallback. Files in other video formats are decoded locally and served through an H.264 playback copy to support browser seeking. Search uses only image and text embeddings. Audio, filenames, source descriptions, and annotations play no role in ranking.
 

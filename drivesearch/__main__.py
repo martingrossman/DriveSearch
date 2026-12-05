@@ -240,7 +240,17 @@ def main():
     bench.add_argument("--reindex", action="store_true")
     bench.add_argument("--fps", type=float, default=DEFAULT_FPS)
     bench.add_argument("--detector-mode", choices=["single", "fog"], help="Detector to use with --reindex.")
-    for command in (index, verify, bench):
+    comparison = commands.add_parser("compare-detector", help="Compare experimental crop classifications with saved Parquet box reviews.")
+    comparison.add_argument("--development-recording", action="append", default=[], metavar="PATH",
+                            help="Report this recording separately from other recordings. Repeat for adjacent clips from the same drive.")
+    comparison.add_argument("--include-pending", action="store_true", help="Also preview suggestions for unreviewed boxes.")
+    scenes = commands.add_parser("compare-scenes", help="Compare open-text scene rankings on a sample of local footage.")
+    scenes.add_argument("--download", action="store_true", help="Fetch the pinned NaFlex and BLIP weights before comparing.")
+    scenes.add_argument("--query", action="append", help="Compare this phrase. Repeat for multiple phrases.")
+    scenes.add_argument("--samples-per-recording", type=int, default=4)
+    scenes.add_argument("--development-recording", action="append", default=[], metavar="PATH")
+    scenes.add_argument("--judgments", type=Path, help="Optional JSON relevance judgments keyed by recording, microseconds and query.")
+    for command in (index, verify, bench, comparison, scenes):
         command.add_argument("--device", choices=["auto", "mps", "cuda", "cpu"],
                              default=os.environ.get("DRIVESEARCH_DEVICE", "auto"))
     args = parser.parse_args()
@@ -265,6 +275,20 @@ def main():
         elif args.videos:
             select_source(None)
         print(selected_source() or VIDEOS)
+        return 0
+
+    if args.action == "compare-detector":
+        from .detector_comparison import compare
+        compare(args.device, set(args.development_recording), args.include_pending)
+        return 0
+
+    if args.action == "compare-scenes":
+        from .scene_comparison import QUERIES, compare
+        if not 1 <= args.samples_per_recording <= 100:
+            parser.error("--samples-per-recording must be between 1 and 100")
+        judgments = json.loads(args.judgments.read_text(encoding="utf-8")) if args.judgments else None
+        compare(args.device, args.query or QUERIES, args.samples_per_recording, set(args.development_recording),
+                args.download, judgments)
         return 0
 
     from .store import Store

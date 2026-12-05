@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get("DRIVESEARCH_DATA", ROOT / "data")).expanduser().resolve()
 VIDEOS = DATA / "videos"
 MODEL_DIR = DATA / "model"
+COMPARISON_REPORT = Path("experiments") / "detector-comparison.html"
 INDEX = DATA / "index"
 MODEL = "google/siglip2-base-patch16-224"
 REVISION = "75de2d5"

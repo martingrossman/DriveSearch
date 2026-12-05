@@ -46,6 +46,12 @@ class SearchTest(unittest.TestCase):
             "Clear?": ("clear", True),
             "clear skies": ("clear", True),
             "Sunny": ("sunny", True),
+            "Sun?": ("sunny", True),
+            "the sun": ("sunny", True),
+            "sunlight": ("sunny", True),
+            "sunshine": ("sunny", True),
+            "direct sunlight": ("sunny", True),
+            "truck in the sun": ("sunny", False),
             "suyyn": ("sunny", True),
             "foggy": ("fog", True),
             "snow": ("snow", True),
@@ -56,8 +62,21 @@ class SearchTest(unittest.TestCase):
             "rain through the windshield": ("rain", False),
         }.items():
             self.assertEqual(weather_intent(query), expected, query)
-        for query in ("not sunny", "cloudy or sunny", "sunny or overcast", "snow or rain", "fog lights", "clear road"):
+        for query in ("not sunny", "cloudy or sunny", "sunny or overcast", "snow or rain", "fog lights",
+                      "clear road", "without the sun", "sun or fog", "sun visor", "sun-roof", "sunset",
+                      "oncoming headlights"):
             self.assertEqual(weather_intent(query), (None, False), query)
+
+    def test_sun_rejects_fog_and_artificial_glare(self):
+        condition, standalone = weather_intent("sun")
+        prompts = weather_prompts(condition)
+        scores = np.full((3, len(prompts)), .08, dtype=np.float32)
+        scores[:, 0] = .14
+        scores[1, prompts.index(REFERENCES["fog"][0])] = .16
+        scores[2, prompts.index(REFERENCES["artificial_glare"][0])] = .15
+        ranked = weather_scores(scores, condition, standalone)
+        self.assertAlmostEqual(ranked[0], .14)
+        self.assertTrue(np.isneginf(ranked[1:]).all())
 
     def test_query_labels_extracts_vocabulary(self):
         from drivesearch.search import query_labels

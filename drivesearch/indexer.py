@@ -13,6 +13,7 @@ from .detector import DETECTOR_MODES, Detector
 from .headlights import tracked_pairs
 from .media import EXTENSIONS, frames, make_proxy, probe
 from .road_verification import RoadVerifier, collect_evidence, finalize_boxes, verify_recording
+from .weak_vehicles import update_recording as update_weak_vehicles
 
 log = logging.getLogger(__name__)
 
@@ -146,7 +147,7 @@ def index_library(store, encoder, fps, batch_size, force=False, announce=None, d
         started = time.perf_counter()
         progress = {"state": "running", "fps": fps, "device": encoder.device, "detector_mode": detector_mode, "total": 0,
                     "done": 0, "indexed": 0, "skipped": 0, "removed": 0, "headlights_updated": 0, "recordings_verified": 0,
-                    "frames": 0, "file": None, "file_frames": 0, "file_fraction": 0,
+                    "candidate_recordings": 0, "frames": 0, "file": None, "file_frames": 0, "file_fraction": 0,
                     "stage": "Scanning videos", "errors": []}
 
         def emit(**fields):
@@ -165,6 +166,13 @@ def index_library(store, encoder, fps, batch_size, force=False, announce=None, d
 
             review_text = None
             verifier = RoadVerifier(encoder, detector) if store.review and detector_mode == "fog" else None
+
+            def weak_boxes(row):
+                def report(done, count):
+                    emit(file=row["path"], file_frames=done, file_fraction=done/count, stage="Checking weak vehicle candidates")
+                changed = update_weak_vehicles(store, row, detector, batch_size, report)
+                progress["candidate_recordings"] += int(changed)
+                return changed
 
             def verify_boxes(row):
                 if verifier is None:
@@ -195,8 +203,12 @@ def index_library(store, encoder, fps, batch_size, force=False, announce=None, d
                                     if not store.source(previous):
                                         raise RuntimeError("The camera source changed during lamp tracking.")
                                     store.save_headlights(db, previous["id"], previous["shard"], pairs)
+                                    if store.review:
+                                        db.execute("DELETE FROM weak_vehicle_runs WHERE video_id=?", (previous["id"],))
                                 progress["headlights_updated"] += 1
-                            if not verify_boxes(previous) and not update_lamps:
+                            verified = verify_boxes(previous)
+                            candidates = verifier is not None and weak_boxes(previous)
+                            if not (verified or update_lamps or candidates):
                                 progress["skipped"] += 1
                         except Exception as exc:
                             progress["errors"].append({"file": key, "message": str(exc)})
@@ -217,6 +229,8 @@ def index_library(store, encoder, fps, batch_size, force=False, announce=None, d
                         detector=detector, previous_shard=previous["shard"] if same_source else None,
                         review_text=review_text, verifier=verifier,
                     )
+                    if verifier is not None:
+                        weak_boxes(store.rows()[key])
                 except Exception as exc:
                     log.warning("Could not index %s: %s", key, exc)
                     progress["errors"].append({"file": key, "message": str(exc)})

@@ -7,11 +7,12 @@ from io import BytesIO
 
 from PIL import Image, ImageOps
 
-from .encounters import lamp_box_cost
+from . import object_tracks
+from .detector import VEHICLES
+from .encounters import lamp_box_cost, overlap
 from .search import cosine
 
 VERSION = 3
-VEHICLES = {"car", "truck", "bus", "motorcycle", "ambulance", "police car", "fire truck"}
 VERIFY = {"pedestrian", "traffic light", "stop sign"}
 PROMPTS = {
     "pedestrian": ("a pedestrian standing or walking by the road", "a person seen through a dashcam",
@@ -56,14 +57,6 @@ def crop_margin(scores, prompts, label):
     target = groups.pop(label)
     rival = max(groups, key=groups.get)
     return target - groups[rival], rival
-
-
-def overlap(a, b):
-    x, y, r, s = a
-    l, t, u, v = b
-    intersection = max(0, min(r, u) - max(x, l)) * max(0, min(s, v) - max(y, t))
-    area = (r - x) * (s - y) + (u - l) * (v - t) - intersection
-    return intersection / area if area > 0 else 0.
 
 
 def project(detection, region, size, mirrored=False):
@@ -297,4 +290,5 @@ def verify_recording(store, row, verifier, batch_size, update):
         db.executemany("INSERT INTO detections VALUES (?,?,?,?,?,?,?,?)", ((video, *item) for item in accepted))
         store.rebuild_encounters(db, video, shard)
         save_verification(db, video, shard, evidence)
+        object_tracks.rebuild(db, video)
     return True

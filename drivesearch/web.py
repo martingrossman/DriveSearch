@@ -20,7 +20,7 @@ from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
-from .config import DEFAULT_FPS, MAX_FPS, MIN_FPS, MODEL, STATIC
+from .config import COMPARISON_REPORT, DEFAULT_FPS, MAX_FPS, MIN_FPS, MODEL, STATIC
 from .encoder import Encoder
 from .indexer import index_library
 from .search import search
@@ -104,6 +104,24 @@ def create_app(store=None, encoder=None):
         review_store(request)
         return FileResponse(STATIC / "review.html", headers={"Cache-Control": "no-cache"})
 
+    @app.get("/review/scene-comparison")
+    def scene_comparison(request: Request):
+        report = review_store(request).videos.parent / "experiments" / "scene-comparison.html"
+        if not report.is_file():
+            raise HTTPException(404, "Run compare-scenes to generate the scene comparison.")
+        return FileResponse(report, media_type="text/html", headers={"Cache-Control": "no-store",
+            "Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"})
+
+    @app.get("/review/comparison")
+    def detector_comparison(request: Request):
+        report = review_store(request).videos.parent / COMPARISON_REPORT
+        if not report.is_file():
+            raise HTTPException(404, "Run the compare-detector command to generate a report.")
+        return FileResponse(report, media_type="text/html", headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+        })
+
     @app.get("/api/review/options")
     def review_options(request: Request):
         from .review import options
@@ -132,13 +150,17 @@ def create_app(store=None, encoder=None):
             raise
 
     @app.get("/api/review/frames")
-    def review_frames(request: Request, model: Literal["all","yolo","siglip","lamps"]="all",
+    def review_frames(request: Request, model: Literal["all","yolo","siglip","lamps","tracks","candidates"]="all",
                       label: str = Query("", max_length=80), video_id: int | None = None,
                       confidence: float = Query(0, ge=0, le=1), offset: int = Query(0, ge=0),
                       limit: int = Query(24, ge=1, le=100),
-                      status: Literal["any","pending","correct","relabeled","false_positive"]="any"):
+                      status: Literal["any","pending","correct","relabeled","false_positive"]="any",
+                      track_source: Literal["all","observed","estimated"]="all",
+                      support: Literal["supported","unsupported","all"]="supported",
+                      track_id: int | None = Query(default=None, ge=1), track_run: str | None = None):
         from .review import gallery
-        return gallery(review_store(request), model, label, video_id, confidence, offset, limit, status)
+        return gallery(review_store(request), model, label, video_id, confidence, offset, limit, status,
+                       track_source=track_source, track_id=track_id, track_run=track_run, support=support)
 
     @app.put("/api/review/frames/{video_id}/{shard}/{ordinal}/decision")
     def review_decision(request: Request, video_id: int, shard: str, ordinal: int, change: BoxDecision):

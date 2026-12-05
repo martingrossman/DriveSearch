@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const pageSize = 24;
 let options, items = [], offset = 0, total = 0, active = -1, version = 0;
 let refreshOnClose = false;
+let focusedTrack = null;
 let selected = -1, saving = false, lastEdit = null;
 const stateNames = {pending:"Pending", correct:"Correct", relabeled:"Relabeled", false_positive:"False positive"};
 const clock = us => {
@@ -17,18 +18,30 @@ function el(tag, cls, value) {
 }
 async function request(path) {
   const response = await fetch(path, {cache:"no-store"});
+  if (response.status === 409) {
+    const data = await response.json();
+    throw new Error(typeof data.detail === "string" ? data.detail : "Review data has changed. Reopen this view.");
+  }
   if (!response.ok) throw new Error("Could not load review data (" + response.status + ").");
   return response.json();
 }
 function error(message) { $("error").textContent = message; $("error").hidden = !message; }
+function isBoxQueue() {
+  return ["yolo", "candidates"].includes($("model").value);
+}
 function updateLabels() {
   const model = $("model").value;
   const previous = $("label").value;
-  const choices = {all: [], yolo: options.objects, siglip: Object.keys(options.prompts), lamps: ["headlight", "taillight"]};
+  const choices = {all: [], yolo: options.objects, candidates: ["car","truck"], siglip: Object.keys(options.prompts), tracks: options.track_labels || [], lamps: ["headlight", "taillight"]};
   $("label-filter").hidden = model === "all";
+  $("track-source-filter").hidden = model !== "tracks";
+  $("support-filter").hidden = model !== "candidates";
+  $("track-focus").hidden = !focusedTrack || model !== "tracks";
+  $("start-review").hidden = !options.classes || model === "tracks";
+  if (focusedTrack) $("track-focus").firstElementChild.textContent = "Following track #" + focusedTrack.id;
   $("confidence-filter").hidden = model !== "yolo";
-  $("status-filter").hidden = model !== "yolo" || !options.classes;
-  $("label-caption").textContent = model === "siglip" ? "Rank by prompt" : model === "yolo" ? "Predicted class" : "Label";
+  $("status-filter").hidden = !isBoxQueue() || !options.classes;
+  $("label-caption").textContent = model === "siglip" ? "Rank by prompt" : isBoxQueue() ? "Predicted class" : "Label";
   $("label").replaceChildren(new Option(model === "siglip" ? "All prompts" : "All labels", ""));
   for (const value of choices[model]) $("label").add(new Option(value, value));
   if (choices[model].includes(previous)) $("label").value = previous;
@@ -42,6 +55,8 @@ function summary(frame) {
   }
   const names = [...counts].map(([label,n]) => n > 1 ? label + " ×" + n : label);
   const model = $("model").value;
+  if (model === "candidates") return frame.boxes.map(b => (b.corrected_label || b.label) + " · " + (b.support || "no supporting evidence")).join(" / ");
+  if (model === "tracks") return (frame.tracks || []).map(trackName).join(" · ");
   if (model === "lamps") return frame.lights.map(lamp => lamp.kind + " pair").join(" · ");
   if (model === "siglip") {
     const score = frame.scores.find(s => s.label === $("label").value) || frame.scores[0];
@@ -69,8 +84,16 @@ async function loadPage(nextOffset = 0, keepIfEmpty = false) {
   const params = new URLSearchParams({model:$("model").value, offset:nextOffset, limit:pageSize});
   if ($("recording").value) params.set("video_id", $("recording").value);
   if ($("model").value !== "all" && $("label").value) params.set("label",$("label").value);
-  if ($("model").value === "yolo") {
-    params.set("confidence",$("confidence").value);
+  if ($("model").value === "tracks") {
+    params.set("track_source", $("track-source").value);
+    if (focusedTrack) {
+      params.set("track_id", focusedTrack.id);
+      params.set("track_run", focusedTrack.run);
+    }
+  }
+  if (isBoxQueue()) {
+    if ($("model").value === "candidates") params.set("support", $("support").value);
+    else params.set("confidence",$("confidence").value);
     params.set("status",$("status").value);
   }
   try {
@@ -93,17 +116,41 @@ function line(name, value, tag="div") {
   return entry;
 }
 function inScope(box) {
-  return $("model").value !== "yolo" || ((!$("label").value || box.label === $("label").value)
-    && box.confidence >= Number($("confidence").value));
+  return !isBoxQueue() || ((!$("label").value || box.label === $("label").value)
+    && ($("model").value === "candidates" || box.confidence >= Number($("confidence").value)));
 }
 function matchesReview(box) {
-  return inScope(box) && ($("model").value !== "yolo" || $("status").value === "any" || box.status === $("status").value);
+  return inScope(box) && (!isBoxQueue() || $("status").value === "any" || box.status === $("status").value);
+}
+function trackName(track) {
+  return track.label + " #" + track.id + (track.estimated ? " · estimated" : " · detected");
+}
+function drawTracks(frame, overlay) {
+  for (const track of frame.tracks || []) {
+    const [x,y,r,b] = track.box;
+    const rect = el("span", "track-rect" + (track.estimated ? " estimated" : ""));
+    const caption = el("span", "track-caption", track.label + " #" + track.id + (track.estimated ? " · est." : ""));
+    rect.append(caption);
+    Object.assign(rect.style, {left:100*x+"%", top:100*y+"%", width:100*(r-x)+"%", height:100*(b-y)+"%"});
+    overlay.append(rect);
+    const entry = el("div", "line");
+    entry.append(el("span", "", trackName(track)));
+    if (!focusedTrack) {
+      const follow = el("a", "track-link", "Follow track");
+      follow.href = "/review?" + new URLSearchParams({view:"tracks",video:frame.video_id,track:track.id,run:track.run});
+      entry.append(follow);
+    }
+    $("boxes").append(entry);
+  }
 }
 function drawOverlay(frame) {
   const overlay = $("overlay");
   overlay.replaceChildren();
   $("boxes").replaceChildren();
-  for (const [i,box] of frame.boxes.entries()) {
+  const tracking = $("model").value === "tracks";
+  $("box-heading").textContent = tracking ? "Object tracks" : $("model").value === "candidates" ? "Weak vehicle candidates" : "YOLO-World v2";
+  if (tracking) drawTracks(frame, overlay);
+  for (const [i,box] of (tracking ? [] : frame.boxes).entries()) {
     const [x,y,r,b] = box.box;
     const rect = el("button","rect");
     rect.type = "button"; rect.tabIndex = -1;
@@ -120,6 +167,7 @@ function drawOverlay(frame) {
     entry.classList.add("box-line");
     entry.dataset.status = box.status || "pending";
     entry.setAttribute("aria-pressed", String(i === selected));
+    if ("support" in box) entry.firstChild.append(el("small","box-state",box.support || "No supporting evidence"));
     if (box.status && box.status !== "pending") entry.firstChild.append(el("small","box-state",stateNames[box.status]));
     entry.title = "Select box " + (i+1) + " · original YOLO confidence";
     entry.onmouseenter = entry.onfocus = () => rect.classList.add("active");
@@ -127,7 +175,7 @@ function drawOverlay(frame) {
     rect.onclick = entry.onclick = () => selectBox(i);
     $("boxes").append(entry);
   }
-  if (!frame.boxes.length) $("boxes").append(el("p","","No detected objects"));
+  if (!tracking && !frame.boxes.length) $("boxes").append(el("p","","No detected objects"));
   $("lights").replaceChildren();
   for (const lamp of frame.lights) {
     const [lx,ly,rx,ry] = lamp.points;
@@ -147,7 +195,7 @@ function selectBox(i, notice="") {
   selected = i;
   drawOverlay(frame);
   const box = frame.boxes[i];
-  $("editor").hidden = !options.classes || (!box && !lastEdit);
+  $("editor").hidden = $("model").value === "tracks" || !options.classes || (!box && !lastEdit);
   $("selected-name").textContent = box ? "Box " + (i+1) + " · " + (box.corrected_label || box.label) : "No detected boxes";
   $("selected-status").textContent = box ? stateNames[box.status] || "" : "";
   $("reset-box").hidden = !box || box.status === "pending";
@@ -259,7 +307,7 @@ async function decide(status, correctedLabel=null, undo=false) {
       const order = boxes.map((_,i) => (selected+i+1) % boxes.length);
       const pending = order.find(i => boxes[i].status === "pending" && matchesReview(boxes[i]));
       if (pending !== undefined) next = pending;
-      else if ($("model").value === "yolo" && $("status").value === "pending") {
+      else if (isBoxQueue() && $("status").value === "pending") {
         let nextFrame = items.findIndex((f,i) => i>active && f.boxes.some(matchesReview));
         if (nextFrame < 0) {
           if (!await loadPage(0,true)) {
@@ -292,7 +340,7 @@ async function step(direction) {
   if (pos < 0 || pos >= total) return;
   if (pos < offset || pos >= offset + items.length) {
     // Reviewed frames can leave a filtered page while the dialog is open.
-    const currentCount = $("model").value === "yolo" ? items.filter(f => f.boxes.some(matchesReview)).length : items.length;
+    const currentCount = isBoxQueue() ? items.filter(f => f.boxes.some(matchesReview)).length : items.length;
     const nextOffset = direction > 0 ? offset + currentCount : Math.max(0,offset-pageSize);
     if (!await loadPage(nextOffset) || !$("detail").open) return;
     openFrame(direction > 0 ? 0 : items.length-1);
@@ -330,6 +378,8 @@ async function refreshOptions() {
   const old = options;
   options = await request("/api/review/options");
   $("audit").hidden = !options.annotation_history;
+  $("comparison-link").hidden = !options.comparison_available;
+  $("scene-comparison-link").hidden = !options.scene_comparison_available;
   if (!old && options.annotation_history && location.hash === "#audit") $("audit").open = true;
   const field = $("recording"), previous = field.value;
   field.replaceChildren(new Option("All recordings",""));
@@ -339,15 +389,44 @@ async function refreshOptions() {
   const count = options.recordings.reduce((n,r) => n+r.frame_count,0);
   const progress = options.progress;
   updateStats();
-  $("start-review").hidden = !options.classes;
+  $("track-option").hidden = !options.track_labels;
   $("class-names").replaceChildren(...(options.classes || []).map(label => new Option(label, label)));
   if (!old) {
     const params = new URLSearchParams(location.search);
     const recording = options.recordings.find(r => String(r.id) === params.get("video"));
     const sample = Number(params.get("sample"));
     if (recording) field.value = String(recording.id);
-    if (recording && Number.isSafeInteger(sample) && sample >= 1 && sample <= recording.frame_count) {
-      if (await loadPage(Math.floor((sample-1)/pageSize)*pageSize)) openFrame(sample-1-offset);
+    if (params.get("view") === "candidates") {
+      $("model").value = "candidates";
+      updateLabels();
+      if (["car","truck"].includes(params.get("label"))) $("label").value = params.get("label");
+      if (["supported","unsupported","all"].includes(params.get("support"))) $("support").value = params.get("support");
+      $("status").value = "pending";
+      await loadPage();
+    } else if (params.get("view") === "tracks" && options.track_labels) {
+      $("model").value = "tracks";
+      if (params.has("track") && params.has("run")) focusedTrack = {id:params.get("track"),run:params.get("run")};
+      updateLabels();
+      if (options.track_labels.includes(params.get("label"))) $("label").value = params.get("label");
+      if (["observed","estimated"].includes(params.get("source"))) $("track-source").value = params.get("source");
+      if (await loadPage() && focusedTrack && items.length) openFrame(0);
+    } else if (recording && Number.isSafeInteger(sample) && sample >= 1 && sample <= recording.frame_count) {
+      if (await loadPage(Math.floor((sample-1)/pageSize)*pageSize)) {
+        const pos = sample - 1 - offset;
+        const frame = items[pos];
+        if (params.has("coords")) {
+          const coords = params.get("coords").split(",").map(Number);
+          const box = frame?.boxes.findIndex(b => sameBox(b, {label:params.get("prediction"), box:coords}));
+          if (frame?.shard === params.get("shard") && box >= 0) {
+            openFrame(pos);
+            selectBox(box);
+          } else {
+            error("This prediction has changed since the comparison. Open a current frame to review it.");
+          }
+        } else {
+          openFrame(pos);
+        }
+      }
     } else if (options.classes && params.has("class")) {
       $("model").value = "yolo";
       updateLabels();
@@ -359,7 +438,8 @@ async function refreshOptions() {
     } else {
       await loadPage();
     }
-  } else if (options.boxes !== old.boxes || count !== old.recordings.reduce((n,r) => n+r.frame_count,0)) {
+  } else if (options.boxes !== old.boxes || (old.progress.state === "running" && $("model").value === "candidates") ||
+             count !== old.recordings.reduce((n,r) => n+r.frame_count,0)) {
     if ($("detail").open) refreshOnClose = true;
     else await loadPage(offset);
   }
@@ -368,7 +448,7 @@ async function refreshOptions() {
 }
 $("filters").onsubmit = e => e.preventDefault();
 $("start-review").onclick = async () => {
-  $("model").value = "yolo";
+  if (!isBoxQueue()) $("model").value = "yolo";
   updateLabels();
   $("status").value = "pending";
   if (await loadPage(0) && items.length) openFrame(0);
@@ -384,7 +464,14 @@ $("next-box").onclick = () => {
   const count = items[active]?.boxes.length;
   if (count) selectBox((selected+1)%count);
 };
-$("filters").onchange = e => { if (e.target.id === "model") updateLabels(); loadPage(0); };
+$("filters").onchange = e => {
+  if (focusedTrack && e.target.id !== "track-source") {
+    focusedTrack = null;
+    $("track-focus").hidden = true;
+  }
+  if (e.target.id === "model") updateLabels();
+  loadPage(0);
+};
 $("prev").onclick = () => loadPage(offset-pageSize);
 $("next").onclick = () => loadPage(offset+pageSize);
 $("close").onclick = () => $("detail").close();

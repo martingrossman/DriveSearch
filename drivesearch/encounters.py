@@ -19,6 +19,14 @@ class Observation:
         return (BODY if self.box else 0) | self.light_kind
 
 
+def overlap(a, b):
+    x, y, r, s = a
+    l, t, u, v = b
+    intersection = max(0, min(r, u) - max(x, l)) * max(0, min(s, v) - max(y, t))
+    area = (r - x) * (s - y) + (u - l) * (v - t) - intersection
+    return intersection / area if area > 0 else 0.
+
+
 def lamp_box_cost(pair, box):
     lx, ly, rx, ry = pair
     x1, y1, x2, y2 = box
@@ -36,12 +44,9 @@ def lamp_box_cost(pair, box):
 def cost(a, b):
     candidates = []
     if a.box and b.box:
-        ax, ay, ar, ab = a.box
-        bx, by, br, bb = b.box
-        area = max(0, min(ar,br)-max(ax,bx)) * max(0, min(ab,bb)-max(ay,by))
-        union = (ar-ax)*(ab-ay) + (br-bx)*(bb-by) - area
-        if union > 0 and area/union >= .18:
-            candidates.append(1-area/union)
+        iou = overlap(a.box, b.box)
+        if iou >= .18:
+            candidates.append(1-iou)
     if a.lamps and b.lamps:
         if a.light_kind != b.light_kind:
             return None

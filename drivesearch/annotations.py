@@ -80,10 +80,10 @@ def report(store):
         db.execute("BEGIN")
         classes = [dict(r) for r in db.execute("""SELECT label, COUNT(*) AS reviewed,
             SUM(status='correct') AS correct, SUM(status='relabeled') AS relabeled,
-            SUM(status='false_positive') AS false_positive FROM review_predictions
+            SUM(status='false_positive') AS false_positive FROM review_box_status
             WHERE status!='pending' GROUP BY label ORDER BY reviewed DESC, label""")]
         changes = [dict(r) for r in db.execute("""SELECT label, corrected_label, COUNT(*) AS count
-            FROM review_predictions WHERE status='relabeled' GROUP BY label, corrected_label
+            FROM review_box_status WHERE status='relabeled' GROUP BY label, corrected_label
             ORDER BY count DESC, label, corrected_label""")]
         stored = db.execute("SELECT COUNT(*) FROM annotations.latest_decisions WHERE status!='pending'").fetchone()[0]
         revisions = db.execute("SELECT COUNT(*) FROM annotations.decision_history").fetchone()[0]
