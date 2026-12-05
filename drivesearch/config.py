@@ -27,7 +27,10 @@ def selected_source(data=DATA):
     setting = data / "source.json"
     if not setting.is_file():
         return None
-    relative = json.loads(setting.read_text(encoding="utf-8"))["file"]
+    config = json.loads(setting.read_text(encoding="utf-8"))
+    if config.get("collection") == "prq":
+        return data / "prq"
+    relative = config["file"]
     path = (data / relative).resolve()
     if Path(relative).is_absolute() or not path.is_relative_to(data):
         raise ValueError(f"Invalid source path in {setting}.")
@@ -40,10 +43,11 @@ def select_source(path, data=DATA):
         setting.unlink(missing_ok=True)
         return
     path = Path(path).expanduser().resolve()
-    if not path.is_file() or not path.is_relative_to(data):
+    collection = path == data / "prq" and path.is_dir()
+    if not collection and (not path.is_file() or not path.is_relative_to(data)):
         raise ValueError(f"Select an existing file inside {data}.")
     with tempfile.NamedTemporaryFile(mode="w", dir=data, delete=False, encoding="utf-8") as file:
-        json.dump({"file": path.relative_to(data).as_posix()}, file)
+        json.dump({"collection": "prq"} if collection else {"file": path.relative_to(data).as_posix()}, file)
         temporary = Path(file.name)
     try:
         temporary.replace(setting)

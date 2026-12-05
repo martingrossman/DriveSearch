@@ -366,7 +366,7 @@ function renderProgress(progress) {
 
 async function refreshStatus() {
   try {
-    const {stats, progress, device, model, default_fps: fps, source_file: sourceFile,
+    const {stats, progress, device, model, default_fps: fps, source_file: sourceFile, review_collection: review,
       supports_fog_detector: supportsFog, supports_headlights: headlights,
       supports_taillights: taillights} = await request("/api/status");
     supportsHeadlights = Boolean(headlights);
@@ -374,7 +374,8 @@ async function refreshStatus() {
     $("taillight-example").hidden = !taillights;
     $("light-types").textContent = taillights ? "headlights and taillights" : "headlights";
     updateLikelyOption();
-    $("index-source").textContent = sourceFile || "data/videos/";
+    $("review-link").hidden = !review;
+    $("index-source").textContent = review ? "data/prq/" : sourceFile || "data/videos/";
     $("runtime").dataset.ready = "yes";
     $("runtime-text").textContent = "Local · " + device.toUpperCase();
     $("runtime").title = model;
@@ -388,7 +389,7 @@ async function refreshStatus() {
       size(stats.proxy_bytes) + " playback copies · " + size(stats.video_bytes) + " source footage";
     if (!$("fps").dataset.initialized) {
       $("fps").value = progress.fps || fps;
-      $("detector-mode").value = progress.detector_mode || "single";
+      $("detector-mode").value = progress.detector_mode || (review ? "fog" : "single");
       $("fps").dataset.initialized = "yes";
     }
     renderProgress(progress);
@@ -405,7 +406,7 @@ async function refreshStatus() {
       $("empty-note").textContent = sourceFile ? "Open Manage index to index the selected file." : "Add videos to the library to start searching.";
     }
     if (stats.frames && autoSearch) {
-      $("query").value = sourceFile ? "road scene" : document.querySelector(".chip").textContent;
+      $("query").value = sourceFile || review ? "road scene" : document.querySelector(".chip").textContent;
       doSearch();
     }
   } catch {

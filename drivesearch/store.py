@@ -134,9 +134,16 @@ CREATE TABLE IF NOT EXISTS vehicle_encounters (
 
 
 class Store:
-    def __init__(self, root=None, videos=None, *, single_file=None):
+    def __init__(self, root=None, videos=None, *, single_file=None, review=False):
         if root is None and videos is None and single_file is None:
-            single_file = selected_source()
+            selection = selected_source()
+            if selection == DATA / "prq" or review:
+                review = True
+                videos = DATA / "prq"
+                root = INDEX / "prq-review"
+            else:
+                single_file = selection
+        self.review = review
         self.single_file = Path(single_file).resolve() if single_file is not None else None
         self.videos = Path(videos or (DATA if self.single_file else VIDEOS)).resolve()
         if root is None:
@@ -149,8 +156,11 @@ class Store:
         self.shards = self.root / "shards"
         self.database = self.root / "metadata.sqlite3"
         self.progress = self.root / "progress.json"
+        if review:
+            self.annotations = self.videos.parent / "annotations" / (self.videos.name + ".sqlite3")
         self.shards.mkdir(parents=True, exist_ok=True)
-        self.videos.mkdir(parents=True, exist_ok=True)
+        if not review:
+            self.videos.mkdir(parents=True, exist_ok=True)
         with self.lock("assets"):
             with self.connect() as db:
                 db.execute("PRAGMA journal_mode = WAL")
@@ -158,6 +168,12 @@ class Store:
                 if cols and "x1" not in cols:
                     db.execute("DROP TABLE detections")
                 db.executescript(SCHEMA)
+                if self.review:
+                    from .review import SCHEMA as REVIEW_SCHEMA
+                    from . import annotations
+                    annotations.initialize(db, self.annotations)
+                    db.commit()
+                    db.executescript(REVIEW_SCHEMA)
 
     @contextmanager
     def connect(self):
@@ -193,7 +209,7 @@ class Store:
             return None
         has_detections = db.execute("SELECT 1 FROM detections WHERE video_id = ? LIMIT 1", (video_id,)).fetchone()
         if not has_detections:
-            return None
+            return set() if self.review else None
         placeholders = ", ".join("?" for _ in labels)
         cursor = db.execute(
             f"SELECT ordinal FROM detections "
@@ -262,19 +278,24 @@ class Store:
             for kind, table in (("headlight", "headlight_pairs"), ("taillight", "taillight_pairs")):
                 db.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?)",
                                by_kind[kind])
-            rows = db.execute("""
-                SELECT f.ordinal, f.timestamp_us, 'car', d.x1, d.y1, d.x2, d.y2
-                FROM detections d JOIN frames f USING(video_id, ordinal)
-                WHERE d.video_id = ? AND d.label = 'car'
-                UNION ALL
-                SELECT f.ordinal, f.timestamp_us, p.kind, p.lx, p.ly, p.rx, p.ry
-                FROM vehicle_lamps p JOIN frames f ON f.video_id = ?
-                    AND f.timestamp_us >= p.start_us AND f.timestamp_us < p.end_us
-                WHERE p.shard = ? ORDER BY 1
-            """, (video_id, video_id, shard))
-            fps = db.execute("SELECT fps FROM videos WHERE id = ?", (video_id,)).fetchone()[0]
-            db.executemany("INSERT INTO vehicle_encounters VALUES (?, ?, ?, ?)",
-                           ((shard, *item) for item in encounter_frames(rows, fps)))
+            Store.rebuild_encounters(db, video_id, shard)
+
+    @staticmethod
+    def rebuild_encounters(db, video_id, shard):
+        db.execute("DELETE FROM vehicle_encounters WHERE shard=?", (shard,))
+        rows = db.execute("""
+            SELECT f.ordinal, f.timestamp_us, 'car', d.x1, d.y1, d.x2, d.y2
+            FROM detections d JOIN frames f USING(video_id, ordinal)
+            WHERE d.video_id = ? AND d.label = 'car'
+            UNION ALL
+            SELECT f.ordinal, f.timestamp_us, p.kind, p.lx, p.ly, p.rx, p.ry
+            FROM vehicle_lamps p JOIN frames f ON f.video_id = ?
+                AND f.timestamp_us >= p.start_us AND f.timestamp_us < p.end_us
+            WHERE p.shard = ? ORDER BY 1
+        """, (video_id, video_id, shard))
+        fps = db.execute("SELECT fps FROM videos WHERE id = ?", (video_id,)).fetchone()[0]
+        db.executemany("INSERT INTO vehicle_encounters VALUES (?, ?, ?, ?)",
+                       ((shard, *item) for item in encounter_frames(rows, fps)))
 
     def headlight_ordinals(self, row, db, kind="headlight"):
         return {r[0] for r in db.execute("""
@@ -294,7 +315,7 @@ class Store:
         return [{"start_us": r["start_us"], "end_us": r["end_us"], "kind": r["kind"],
                  "points": [r["lx"], r["ly"], r["rx"], r["ry"]]} for r in rows]
 
-    def publish(self, row, timestamps, detections=None, headlights=None):
+    def publish(self, row, timestamps, detections=None, headlights=None, review_scores=None, box_evidence=None):
         keys = tuple(row)
         columns = ", ".join(keys)
         parameters = ", ".join("?" for _ in keys)
@@ -322,6 +343,14 @@ class Store:
                          for ordinal, label, conf, x1, y1, x2, y2 in detections),
                     )
                 self.save_headlights(db, video_id, row["shard"], headlights)
+                if self.review:
+                    from .review import publish_evidence
+                    publish_evidence(db, video_id, self.videos / row["path"], row, timestamps, review_scores)
+                    if box_evidence is None:
+                        db.execute("DELETE FROM review_verification WHERE video_id=?", (video_id,))
+                    else:
+                        from .road_verification import save_verification
+                        save_verification(db, video_id, row["shard"], box_evidence)
             if previous:
                 shutil.rmtree(self.shards / previous["shard"], ignore_errors=True)
 

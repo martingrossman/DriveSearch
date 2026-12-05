@@ -63,7 +63,7 @@ if (-not $selectedSource) {
 $env:HF_HUB_OFFLINE = "1"
 
 Write-Host "Indexing selected footage..."
-& $python -m drivesearch index --fps 1
+& $python -m drivesearch index
 
 Write-Host "Verifying application endpoints..."
 & $python -m drivesearch verify @verifyArgs

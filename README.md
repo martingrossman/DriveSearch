@@ -7,6 +7,8 @@ DriveSearch finds moments in your local driving videos from a text description. 
 
 Searching and playback run completely locally without an internet connection after setup across macOS (Apple Silicon MPS), Linux (NVIDIA CUDA / CPU), and Windows (NVIDIA CUDA / CPU).
 
+To correct detections in an indexed camera recording, jump to [Manual detection review](#manual-detection-review).
+
 ## Getting started
 
 ### macOS & Linux (Bash)
@@ -57,6 +59,76 @@ Select the camera file from the project directory, index its JPEG frames at the 
 Replace `my-camera.parquet` with the recording's filename. The reader expects one JPEG per row in the binary `data` column. It combines `timestamp_secondsHi` (high 32 bits), `timestamp_seconds` (low 32 bits), and `timestamp_nanoseconds` to recover capture times. Times in search and playback are relative to the first image. The sampling rate controls how many images become searchable. The playback copy includes every camera frame.
 
 The selection persists in `data/source.json`. Both CLI and web indexing use only that file. The camera file has its own SQLite database, thumbnails, playback copy, and embedding shards under `data/index/sources/`. To see the current selection, run `python -m drivesearch source`. Use `python -m drivesearch source --videos` and restart the server to return to the original video library and its index. Setup skips the demo downloads while a single file is selected.
+
+### Review a folder of camera Parquets
+
+Select the camera collection once. From Mac Terminal, run
+
+```sh
+.venv/bin/python -m drivesearch source --prq
+.venv/bin/python -m drivesearch index --fps 2 --detector-mode fog --device mps
+./start.sh --mps
+```
+
+Restart any existing server that should use the new collection. Open **Detection review** in its header, or visit `/review`. All Parquet files under `data/prq/` are sampled against each recording's capture clock. Subsequent indexing runs pick up new or changed files. For this collection the defaults are 2 FPS and two-pass YOLO. The lamp tracker uses 10 FPS internally and the review shows pairs visible at the selected sample time.
+
+Choose **YOLO-World v2** to browse every retained box by recording, object class and minimum confidence. Choose **SigLIP 2** and a prompt to rank all frames by cosine similarity. SigLIP describes the whole image. Object prompts and weather prompts are scored for every frame, including frames where YOLO returned zero boxes. The gallery groups detections by frame. Select a thumbnail to open the original JPEG, highlight any box, see every prompt score or play the recording from that timestamp. Left and right arrow keys move through the filtered results.
+
+The collection has its own database at `data/index/prq-review/metadata.sqlite3`. In a SQLite browser, the `review_yolo` and `review_siglip` views expose the filename, recording-relative timestamp in microseconds, model result and source JPEG. The views share one original JPEG BLOB per sample in `review_images`. Prompt text is recorded in `review_prompts`. Frame embeddings, thumbnails and MP4 playback copies live in the adjacent `shards/` directory. Single-file indices stay under `data/index/sources/`.
+
+### Manual detection review
+
+If the Parquet collection is already selected and indexed, open [Detection Review](http://127.0.0.1:8768/review). To start that editor from Mac Terminal, run
+
+```sh
+cd ~/Developer/DriveSearch
+DRIVESEARCH_PORT=8768 ./start.sh
+```
+
+Port 8768 is the review address used in the examples below. An updated DriveSearch server also serves `/review` on its own port. For example, an MPS server on 8767 and an editor on 8768 both use the same local SQLite file when they have the Parquet collection selected. Opening the editor reuses the saved index. To load updated server code, press **Control-C** in that server’s Terminal and rerun its start command.
+
+**Review one predicted class at a time.** Select **YOLO-World v2 → Predicted class**, optionally choose a recording, then click **Review pending boxes**. The first matching box is selected. You can also click a rectangle or its numbered row. To start directly with suspected cones across the collection, open the [pending traffic-cone queue](http://127.0.0.1:8768/review?class=traffic+cone).
+
+| What you see | Action |
+|---|---|
+| The box and class are correct | Press **K** for **Correct**. |
+| The box contains a real object of another class | Press **L** for **Change class**, choose or type the replacement, then press **Enter**. In the rainy split-032 recording, select box 3 labeled `bus` and enter `truck` if you identify it as a truck. [Open sample 85](http://127.0.0.1:8768/review?video=2&sample=85). |
+| The box is a false alarm, such as glare labeled as a cone | Press **X** for **False positive**. |
+| The image is too ambiguous to judge | Press **J** for the next box in this frame, or **→** for the next frame. Navigation leaves pending boxes available for later. |
+| You made a mistake | Press **Z** to undo the last edit in this page session. After reopening the editor, select the box and use **Reset decision** to return it to pending. |
+
+Each decision saves immediately. The pending queue advances to the next matching box, then to the next frame. Reopen the same queue to continue. To inspect earlier decisions, choose **Relabeled** or **False positive** under **Review status** and filter by the original predicted class.
+
+#### Where your annotations are saved
+
+After **Saved** appears, the decision is in `data/annotations/prq.sqlite3`, outside the generated search index. Each edit, undo, or reset adds a revision. The original prediction, score, box, recording identity, timestamp and previous decisions remain available. Concurrent edits from two tabs are checked against the last saved revision.
+
+| SQLite file | What to open |
+|---|---|
+| `data/annotations/prq.sqlite3` | `latest_decisions` gives one row per previously edited box. `human_label` holds the confirmed or replacement class. Use `status` to distinguish a false positive from a reset to pending. `decision_history` contains the saved revisions and their UTC edit times. |
+| `data/index/prq-review/metadata.sqlite3` | `review_predictions` joins current detector output to its review status and corrected label. This index can be regenerated from the Parquets and the annotation database. |
+
+When upgrading from the older editor, start the updated server once. It imports the last saved state of each existing decision, including its original revision and edit time. Earlier versions retained only that last state. Use the updated editor for subsequent changes.
+
+**Resuming after reindexing.** Reopen **Review pending boxes**. A reviewed box stays reviewed when the recording's relative path, size, modification time, frame timestamp, predicted class and coordinates match. Changing FPS can keep the review for timestamps present in both runs. If a detector moves a box, changes its class, or the source file changes, the new prediction starts pending. Your earlier decision remains accessible in `latest_decisions`, even if that prediction disappears or its recording is removed from the index.
+
+**Backup and recovery.** Open **Annotation report & backup → Download annotation backup** to save a consistent SQLite snapshot, including edit history, while the editor is running. Keep a copy on another drive for recovery from disk loss. Keep the original Parquets alongside your backups if you want to reopen the images. On a fresh installation, place the snapshot at `data/annotations/prq.sqlite3` and the original recordings under `data/prq/`. Preserve their relative paths and file modification times for automatic matching, then select and index the collection.
+
+#### How to use your corrections
+
+Open **Annotation report & backup** to see how many decisions are saved, how many still match the index, and the breakdown by original predicted class. The relabel counts show exactly which classes the detector confuses. For example, when a cone box encloses a pole, **Change class → traffic pole** records that confusion. When a box encloses glare with no object you want to label, **False positive** records a false alarm.
+
+Use reviewed boxes to compare detector settings on the same scenes. Check that a change removes known cone false alarms while keeping the cones you confirmed. For an independent check, hold out whole recordings before tuning. These counts describe the boxes you chose to review. Measuring missed cars also requires marking visible cars that received no box on a set of fully reviewed frames. The current editor reviews existing boxes.
+
+Manual decisions update the review gallery and report immediately. Search and playback use the indexed model predictions. Saving a decision does not train YOLO or SigLIP.
+
+### How fog-mode review verifies boxes
+
+In the Parquet collection, fog mode verifies pedestrian, stop-sign and traffic-light boxes using crops from the original JPEG. SigLIP compares the proposed class with alternatives such as a roadside reflector, a different road sign, a vehicle window, a taillight or wet-road glare. If the proposed class and its strongest alternative are within 0.015 cosine of each other, YOLO checks a wider crop. The same class must overlap the proposed box by at least 0.35 IoU at confidence 0.20. Distant subjects can remain ambiguous.
+
+For traffic cones, SigLIP checks two square crops, 1.45 and 2.6 times the longer side of the proposed box. Each view compares cones against vehicle lamps, wet-road reflections, delineator posts, vehicles and signs. If both views favor an alternative by at least 0.015 cosine, DriveSearch excludes the box. It also checks the 10 FPS taillight track at the exact sample time. If both lamp centers fit the same detected vehicle, a narrow cone candidate covers one of those centers, and even the more favorable crop scores a lamp or reflection at least as highly as a cone, the audit records `tracked vehicle lamp`. Other borderline candidates remain available as `ambiguous cone retained`. The table `review_box_evidence` preserves the YOLO box, original confidence, decision, strongest competing label in the more favorable view and its cosine margin.
+
+To recover missed vehicles, YOLO checks a mirrored full frame at 416 pixels and a mirrored road band at 640 pixels. A new box needs the same vehicle class in both views, at least 0.50 IoU, scores of at least 0.15 in both views and 0.20 in one. SigLIP must also score the crop higher for a vehicle than for road background. The retained box carries its original YOLO confidence. In SQLite, `review_box_evidence` records every baseline box, its verification decision, the competing crop label and cosine margin when available, and additional vehicles. `detections` and `review_yolo` contain the accepted boxes. Existing fog review indices upgrade on a normal index run using the stored JPEGs. A recording link such as `/review?video=2&sample=25` opens that recording ID at the one-based sample number.
 
 ### Two-pass detection for fog
 
@@ -110,6 +182,7 @@ Open the [interactive storage calculator](http://127.0.0.1:8765/static/storage-c
 |---|---|
 | `data/videos/` | Original videos. [Demo footage sources and licenses](VIDEO_SOURCES.md). |
 | `data/model/` | Pinned [Google SigLIP 2 Base 224](https://huggingface.co/google/siglip2-base-patch16-224) weights and processor files under Apache 2.0, plus [YOLO-World v2](https://github.com/ultralytics/ultralytics) detector weights. |
+| `data/annotations/prq.sqlite3` | Manual Parquet box reviews and edit history, independent of the search index. |
 | `data/index/metadata.sqlite3` | Relative filenames, source fingerprints, index settings, shard IDs, timestamps in microseconds, object detections table, and storage statistics. |
 | `data/index/shards/` | One NumPy Float16 matrix per indexed video. Each row is a 768-dimensional L2-normalized frame embedding. JPEG thumbnails and H.264 playback copies are stored alongside their matrices. |
 

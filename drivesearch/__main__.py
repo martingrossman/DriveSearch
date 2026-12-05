@@ -227,8 +227,9 @@ def main():
     choice = source.add_mutually_exclusive_group()
     choice.add_argument("file", nargs="?", type=Path, help="Index only this media file inside the data directory.")
     choice.add_argument("--videos", action="store_true", help="Switch back to the data/videos library.")
+    choice.add_argument("--prq", action="store_true", help="Review all camera Parquets under data/prq in a separate index.")
     index = commands.add_parser("index")
-    index.add_argument("--fps", type=float, default=DEFAULT_FPS)
+    index.add_argument("--fps", type=float)
     index.add_argument("--batch-size", type=int, default=24)
     index.add_argument("--force", action="store_true")
     index.add_argument("--detector-mode", choices=["single", "fog"], help="Reuse the last mode if omitted.")
@@ -257,6 +258,10 @@ def main():
             if args.file.suffix.lower() not in EXTENSIONS:
                 parser.error(f"Unsupported source file extension: {args.file.suffix}")
             select_source(args.file)
+        elif args.prq:
+            if not (DATA / "prq").is_dir():
+                parser.error("The data/prq folder does not exist.")
+            select_source(DATA / "prq")
         elif args.videos:
             select_source(None)
         print(selected_source() or VIDEOS)
@@ -276,7 +281,8 @@ def main():
     if args.action == "index":
         if not 1 <= args.batch_size <= 96:
             parser.error("--batch-size must be between 1 and 96.")
-        outcome = index_library(store, encoder, args.fps, args.batch_size, args.force, progress_reporter(),
+        fps = args.fps if args.fps is not None else (2.0 if store.review else DEFAULT_FPS)
+        outcome = index_library(store, encoder, fps, args.batch_size, args.force, progress_reporter(),
                                 detector_mode=args.detector_mode)
         print(json.dumps(outcome, indent=2))
         return 0 if outcome["state"] == "finished" else 1
@@ -286,10 +292,10 @@ def main():
 
     if args.iterations < 2:
         parser.error("--iterations must be at least 2.")
-    destination = (store.root if store.single_file else DATA) / "benchmark.json"
+    destination = (store.root if store.single_file or store.review else DATA) / "benchmark.json"
     if args.reindex:
         with tempfile.TemporaryDirectory(prefix="benchmark-index-", dir=DATA) as temporary:
-            scratch = Store(temporary, store.videos, single_file=store.single_file)
+            scratch = Store(temporary, store.videos, single_file=store.single_file, review=store.review)
             mode = args.detector_mode or store.read_progress().get("detector_mode", "single")
             result = index_library(scratch, encoder, args.fps, batch_size=24,
                                    announce=progress_reporter(), detector_mode=mode)
@@ -308,6 +314,10 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (RuntimeError, ValueError, BlockingIOError, OSError) as error:
+    except BlockingIOError:
+        print("DriveSearch: Another indexer is updating this database. "
+              "The website shows its progress under Manage index.", file=sys.stderr)
+        sys.exit(1)
+    except (RuntimeError, ValueError, OSError) as error:
         print(f"DriveSearch: {error}", file=sys.stderr)
         sys.exit(1)

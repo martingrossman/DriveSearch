@@ -166,7 +166,7 @@ fi
 export HF_HUB_OFFLINE=1
 
 echo "Indexing selected footage..."
-"$PYTHON" -m drivesearch index --fps 1
+"$PYTHON" -m drivesearch index
 
 echo "Verifying application endpoints and search ranking..."
 "$PYTHON" -m drivesearch "${verify_args[@]}"

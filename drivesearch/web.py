@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
 from threading import Lock
 from typing import Literal
 
@@ -12,6 +16,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
@@ -25,9 +30,17 @@ log = logging.getLogger(__name__)
 
 
 class IndexRequest(BaseModel):
-    fps: float = Field(default=DEFAULT_FPS, ge=MIN_FPS, le=MAX_FPS)
+    fps: float | None = Field(default=None, ge=MIN_FPS, le=MAX_FPS)
     force: bool = False
     detector_mode: Literal["single", "fog"] | None = None
+
+
+class BoxDecision(BaseModel):
+    label: str = Field(min_length=1, max_length=80)
+    box: tuple[float, float, float, float]
+    revision: int = Field(ge=0)
+    status: Literal["pending","correct","relabeled","false_positive"]
+    corrected_label: str | None = Field(default=None, max_length=80)
 
 
 class MediaResponse(Response):
@@ -80,6 +93,73 @@ def create_app(store=None, encoder=None):
     def home():
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
+    def review_store(request):
+        store = request.app.state.store
+        if not store.review:
+            raise HTTPException(409, "Select the Parquet review collection and restart DriveSearch.")
+        return store
+
+    @app.get("/review")
+    def review_page(request: Request):
+        review_store(request)
+        return FileResponse(STATIC / "review.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/review/options")
+    def review_options(request: Request):
+        from .review import options
+        return options(review_store(request))
+
+    @app.get("/api/review/report")
+    def review_report(request: Request):
+        from .annotations import report
+        return report(review_store(request))
+
+    @app.get("/api/review/annotations.sqlite3")
+    def review_backup(request: Request):
+        from .annotations import backup
+
+        store = review_store(request)
+        with tempfile.NamedTemporaryFile(suffix=".sqlite3", delete=False) as file:
+            snapshot = Path(file.name)
+        try:
+            backup(store.annotations, snapshot)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")
+            return FileResponse(snapshot, filename=f"drivesearch-annotations-{stamp}.sqlite3",
+                                media_type="application/vnd.sqlite3", headers={"Cache-Control": "no-store"},
+                                background=BackgroundTask(snapshot.unlink, missing_ok=True))
+        except BaseException:
+            snapshot.unlink(missing_ok=True)
+            raise
+
+    @app.get("/api/review/frames")
+    def review_frames(request: Request, model: Literal["all","yolo","siglip","lamps"]="all",
+                      label: str = Query("", max_length=80), video_id: int | None = None,
+                      confidence: float = Query(0, ge=0, le=1), offset: int = Query(0, ge=0),
+                      limit: int = Query(24, ge=1, le=100),
+                      status: Literal["any","pending","correct","relabeled","false_positive"]="any"):
+        from .review import gallery
+        return gallery(review_store(request), model, label, video_id, confidence, offset, limit, status)
+
+    @app.put("/api/review/frames/{video_id}/{shard}/{ordinal}/decision")
+    def review_decision(request: Request, video_id: int, shard: str, ordinal: int, change: BoxDecision):
+        from .review import save_decision
+        try:
+            return save_decision(review_store(request), video_id, shard, ordinal, change)
+        except (sqlite3.Error, OSError) as exc:
+            log.exception("Could not save an annotation")
+            raise HTTPException(503, "Save failed. Your box is still selected. Check disk space and try again.") from exc
+
+    @app.get("/media/{video_id}/{shard}/picture/{ordinal}")
+    def review_picture(request: Request, video_id: int, shard: str, ordinal: int):
+        with review_store(request).connect() as db:
+            row = db.execute("""
+                SELECT i.jpeg FROM review_images i JOIN videos v ON v.id=i.video_id
+                WHERE v.id=? AND v.shard=? AND i.ordinal=?
+            """, (video_id, shard, ordinal)).fetchone()
+        if not row:
+            raise HTTPException(404, "This indexed picture is unavailable.")
+        return Response(row[0], media_type="image/jpeg", headers={"Cache-Control":"private, max-age=86400, immutable"})
+
     @app.get("/api/status")
     def status(request: Request):
         state = request.app.state
@@ -87,7 +167,8 @@ def create_app(store=None, encoder=None):
         return {
             "stats": store.stats(), "progress": store.read_progress(),
             "source_file": store.single_file.relative_to(store.videos).as_posix() if store.single_file else None,
-            "device": state.encoder.device, "model": MODEL, "default_fps": DEFAULT_FPS,
+            "device": state.encoder.device, "model": MODEL, "default_fps": 2 if store.review else DEFAULT_FPS,
+            "review_collection": store.review,
             "supports_fog_detector": True,
             "supports_headlights": True,
             "supports_taillights": True,
@@ -114,7 +195,8 @@ def create_app(store=None, encoder=None):
                 raise HTTPException(409, "Indexing is already running.")
             def run():
                 try:
-                    index_library(state.store, state.encoder, options.fps, batch_size=24,
+                    fps = options.fps if options.fps is not None else (2 if state.store.review else DEFAULT_FPS)
+                    index_library(state.store, state.encoder, fps, batch_size=24,
                                   force=options.force, detector_mode=options.detector_mode)
                 except BlockingIOError:
                     log.info("The CLI indexer is already running.")

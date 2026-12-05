@@ -78,7 +78,7 @@ def _decode(payload, stamp, draft_size=None):
         raise ValueError(f"Invalid camera JPEG at {stamp / 1e6:.6f} seconds.") from exc
 
 
-def frames(path, fps):
+def sampled_jpegs(path, fps):
     # Compare integer timestamps with rational sampling boundaries. Never
     # fabricate a sample inside a gap or decode JPEGs between boundaries.
     rate = Fraction(str(fps))
@@ -87,8 +87,13 @@ def frames(path, fps):
     for stamp, payload in _records(path, include_images=True):
         tick = stamp * rate.numerator
         if tick >= next_sample * scale:
-            yield stamp, _decode(payload, stamp)
+            yield stamp, payload
             next_sample = tick // scale + 1
+
+
+def frames(path, fps):
+    for stamp, payload in sampled_jpegs(path, fps):
+        yield stamp, _decode(payload, stamp)
 
 
 def make_proxy(path, duration_s, destination):
