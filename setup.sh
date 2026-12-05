@@ -154,16 +154,22 @@ echo "Running test suite..."
 echo "Downloading SigLIP 2 model weights..."
 "$PYTHON" -m drivesearch download-model
 
-echo "Downloading licensed Wikimedia Commons demo videos..."
-"$PYTHON" -m drivesearch download-videos
+verify_args=(verify)
+selected_source="$("$PYTHON" -m drivesearch source)"
+videos_dir="$("$PYTHON" -c 'from drivesearch.config import VIDEOS; print(VIDEOS)')"
+if [[ "$selected_source" == "$videos_dir" ]]; then
+  echo "Downloading licensed Wikimedia Commons demo videos..."
+  "$PYTHON" -m drivesearch download-videos
+  verify_args+=(--demo)
+fi
 
 export HF_HUB_OFFLINE=1
 
-echo "Indexing demo library..."
+echo "Indexing selected footage..."
 "$PYTHON" -m drivesearch index --fps 1
 
 echo "Verifying application endpoints and search ranking..."
-"$PYTHON" -m drivesearch verify --demo
+"$PYTHON" -m drivesearch "${verify_args[@]}"
 
 echo "Running initial benchmark..."
 "$PYTHON" -m drivesearch benchmark

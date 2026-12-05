@@ -41,6 +41,37 @@ Setup reuses completed downloads. If Wikimedia rate-limits a request, the downlo
 
 The app binds to IPv4 loopback on port 8765. Set `DRIVESEARCH_PORT=8766` if that port is in use, or use `--no-open` to skip opening the browser. Device selection defaults to `auto` (MPS on Apple Silicon, CUDA on NVIDIA Linux/Windows, CPU otherwise).
 
+On Apple Silicon, run `./start.sh --mps` from Mac Terminal to require GPU inference. Before starting a new server, the launcher tests a calculation on the GPU. If a CPU instance is already serving port 8765, the launcher uses 8766 and opens that page. Both instances use the selected index. The page shows **Local · MPS** when its models use the Apple GPU. Existing embeddings are compatible across devices.
+
+### Search a single camera Parquet file
+
+Select the camera file from the project directory, index its JPEG frames at the desired rate, and start the server. If DriveSearch is running, restart it after changing the selection.
+
+```bash
+.venv/bin/python -m drivesearch source data/prq/my-camera.parquet
+.venv/bin/python -m drivesearch index --fps 1
+.venv/bin/python -m drivesearch verify
+./start.sh
+```
+
+Replace `my-camera.parquet` with the recording's filename. The reader expects one JPEG per row in the binary `data` column. It combines `timestamp_secondsHi` (high 32 bits), `timestamp_seconds` (low 32 bits), and `timestamp_nanoseconds` to recover capture times. Times in search and playback are relative to the first image. The sampling rate controls how many images become searchable. The playback copy includes every camera frame.
+
+The selection persists in `data/source.json`. Both CLI and web indexing use only that file. The camera file has its own SQLite database, thumbnails, playback copy, and embedding shards under `data/index/sources/`. To see the current selection, run `python -m drivesearch source`. Use `python -m drivesearch source --videos` and restart the server to return to the original video library and its index. Setup skips the demo downloads while a single file is selected.
+
+### Two-pass detection for fog
+
+Under **Manage index**, select **Two passes for fog** and **Index footage**. For the same operation on a Mac GPU from Terminal, run
+
+```bash
+.venv/bin/python -m drivesearch index --fps 10 --detector-mode fog --device mps
+```
+
+YOLO-World detects objects on the original image at an input size of 640 pixels, then at 1280 pixels on a copy enhanced with local contrast (CLAHE on the Lab lightness channel). Both passes use a 0.20 confidence threshold. For each label, overlapping boxes above 0.50 intersection over union are suppressed in descending confidence order. Each sampled timestamp has one set of boxes and one SigLIP embedding from the original view. The enhanced images exist only during indexing. Changing modes rebuilds detections on the next index run. DriveSearch remembers the selected mode for that index. New libraries start in single-pass mode.
+
+Fog indexing also checks pairs of white headlights and red taillights at 10 FPS. The tracker checks lamp size, spacing and relative movement over four consecutive observations. Each white lamp must stand out from its local background. The red mask can also pick up dim taillights. SQLite stores the lamp centers, their type and the capture-time interval. At lower embedding rates, only index samples inside those intervals qualify for search. Rerunning the indexer on an existing fog index adds this information while reusing its embeddings, YOLO detections and playback copy.
+
+Search **Oncoming headlights** or **Taillights** to find tracked pairs. Yellow circles mark headlights and red circles mark taillights. Ordinary **cars** searches require a YOLO car detection. Select **Include likely vehicles from headlights and taillights** to find vehicles visible by their lamps alone. This option also links nearby observations when their positions and sizes agree, so lamps can lead into a YOLO car box in one result. Multiple vehicles can have overlapping time ranges. The badges describe evidence for the selected encounter and the player overlays show the entire frame. Reflections can produce false matches, glare can hide lamps, and a vehicle can appear in more than one encounter after a gap.
+
 ## Find a moment
 
 Try **Clear**, **Sunny**, **Foggy**, **Snow**, **Rain**, or a description such as **A pedestrian crossing the street**. Click a result to play the video from its highest-scoring frame. Each result shows both the representative timestamp and the range of adjacent matching frames. The score is a cosine similarity on a −1 to 1 scale.

@@ -5,6 +5,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from threading import Lock
+from typing import Literal
 
 import anyio
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -26,6 +27,7 @@ log = logging.getLogger(__name__)
 class IndexRequest(BaseModel):
     fps: float = Field(default=DEFAULT_FPS, ge=MIN_FPS, le=MAX_FPS)
     force: bool = False
+    detector_mode: Literal["single", "fog"] | None = None
 
 
 class MediaResponse(Response):
@@ -81,19 +83,25 @@ def create_app(store=None, encoder=None):
     @app.get("/api/status")
     def status(request: Request):
         state = request.app.state
+        store = state.store
         return {
-            "stats": state.store.stats(), "progress": state.store.read_progress(),
+            "stats": store.stats(), "progress": store.read_progress(),
+            "source_file": store.single_file.relative_to(store.videos).as_posix() if store.single_file else None,
             "device": state.encoder.device, "model": MODEL, "default_fps": DEFAULT_FPS,
+            "supports_fog_detector": True,
+            "supports_headlights": True,
+            "supports_taillights": True,
         }
 
     @app.get("/api/search")
     def query(request: Request, q: str = Query(min_length=1, max_length=400),
-              limit: int = Query(default=24, ge=1, le=60), minimum: float | None = Query(default=None, ge=-1, le=1)):
+              limit: int = Query(default=24, ge=1, le=60), minimum: float | None = Query(default=None, ge=-1, le=1),
+              include_likely: bool = False):
         if not q.strip():
             raise HTTPException(422, "Enter a search phrase.")
         state = request.app.state
         try:
-            return search(state.store, state.encoder, q.strip(), limit, minimum)
+            return search(state.store, state.encoder, q.strip(), limit, minimum, include_likely=include_likely)
         except Exception as exc:
             log.exception("Search failed")
             raise HTTPException(503, f"Search is temporarily unavailable. {exc}") from exc
@@ -106,7 +114,8 @@ def create_app(store=None, encoder=None):
                 raise HTTPException(409, "Indexing is already running.")
             def run():
                 try:
-                    index_library(state.store, state.encoder, options.fps, batch_size=24, force=options.force)
+                    index_library(state.store, state.encoder, options.fps, batch_size=24,
+                                  force=options.force, detector_mode=options.detector_mode)
                 except BlockingIOError:
                     log.info("The CLI indexer is already running.")
                 except Exception:
@@ -126,9 +135,23 @@ def create_app(store=None, encoder=None):
     def video(request: Request, video_id: int, shard: str):
         return MediaResponse(request.app.state.store, video_id, shard)
 
+    @app.get("/media/{video_id}/{shard}/boxes")
+    def playback_boxes(request: Request, video_id: int, shard: str, window: int = Query(ge=0, le=2**31-1)):
+        start = window * 10_000_000
+        return request.app.state.store.playback_boxes(video_id, shard, start, start + 10_000_000)
+
     @app.get("/media/{video_id}/{shard}/frame/{ordinal}")
     def thumbnail(request: Request, video_id: int, shard: str, ordinal: int):
         return MediaResponse(request.app.state.store, video_id, shard, frame=ordinal)
+
+    @app.get("/media/{video_id}/{shard}/headlights")
+    @app.get("/media/{video_id}/{shard}/lights")
+    def headlights(request: Request, video_id: int, shard: str, window: int = Query(ge=0, le=2**31-1),
+                   kind: Literal["headlight", "taillight", "all"] = "headlight"):
+        store = request.app.state.store
+        start = window * 10_000_000
+        with store.connect() as db:
+            return store.headlight_window(video_id, shard, start, start + 10_000_000, db, kind)
 
     return app
 

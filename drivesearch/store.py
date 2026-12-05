@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -65,7 +66,8 @@ else:
         except OSError:
             pass
 
-from .config import INDEX, VIDEOS
+from .config import DATA, INDEX, VIDEOS, selected_source
+from .encounters import encounter_frames
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS videos (
@@ -100,13 +102,50 @@ CREATE TABLE IF NOT EXISTS detections (
 );
 CREATE INDEX IF NOT EXISTS idx_detections_lookup ON detections(video_id, ordinal);
 CREATE INDEX IF NOT EXISTS idx_detections_label ON detections(label, video_id, ordinal);
+CREATE INDEX IF NOT EXISTS idx_frames_time ON frames(video_id, timestamp_us);
+CREATE TABLE IF NOT EXISTS headlight_runs (
+    video_id INTEGER PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+    shard TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS headlight_pairs (
+    shard TEXT NOT NULL REFERENCES headlight_runs(shard) ON DELETE CASCADE,
+    start_us INTEGER NOT NULL, end_us INTEGER NOT NULL,
+    lx REAL NOT NULL, ly REAL NOT NULL, rx REAL NOT NULL, ry REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_headlight_time ON headlight_pairs(shard, start_us);
+CREATE TABLE IF NOT EXISTS vehicle_light_runs (
+    shard TEXT PRIMARY KEY REFERENCES headlight_runs(shard) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS taillight_pairs (
+    shard TEXT NOT NULL REFERENCES vehicle_light_runs(shard) ON DELETE CASCADE,
+    start_us INTEGER NOT NULL, end_us INTEGER NOT NULL,
+    lx REAL NOT NULL, ly REAL NOT NULL, rx REAL NOT NULL, ry REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_taillight_time ON taillight_pairs(shard, start_us);
+CREATE VIEW IF NOT EXISTS vehicle_lamps AS
+    SELECT *, 'headlight' AS kind FROM headlight_pairs
+    UNION ALL SELECT *, 'taillight' AS kind FROM taillight_pairs;
+CREATE TABLE IF NOT EXISTS vehicle_encounters (
+    shard TEXT NOT NULL REFERENCES vehicle_light_runs(shard) ON DELETE CASCADE,
+    track INTEGER NOT NULL, ordinal INTEGER NOT NULL, evidence INTEGER NOT NULL,
+    PRIMARY KEY (shard, track, ordinal)
+) WITHOUT ROWID;
 """
 
 
 class Store:
-    def __init__(self, root=INDEX, videos=VIDEOS):
+    def __init__(self, root=None, videos=None, *, single_file=None):
+        if root is None and videos is None and single_file is None:
+            single_file = selected_source()
+        self.single_file = Path(single_file).resolve() if single_file is not None else None
+        self.videos = Path(videos or (DATA if self.single_file else VIDEOS)).resolve()
+        if root is None:
+            root = INDEX
+            if self.single_file:
+                relative = self.single_file.relative_to(self.videos).as_posix()
+                key = hashlib.sha256(relative.encode("utf-8")).hexdigest()
+                root = INDEX / "sources" / key
         self.root = Path(root)
-        self.videos = Path(videos).resolve()
         self.shards = self.root / "shards"
         self.database = self.root / "metadata.sqlite3"
         self.progress = self.root / "progress.json"
@@ -180,7 +219,82 @@ class Store:
             for r in rows
         ]
 
-    def publish(self, row, timestamps, detections=None):
+    def playback_boxes(self, video_id, shard, start_us, end_us):
+        """Return the visible span of each detected sample in this playback window."""
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT f.timestamp_us AS start_us,
+                       min(coalesce(n.timestamp_us, round(v.duration * 1000000)),
+                           f.timestamp_us + round(1000000 / v.fps)) AS end_us,
+                       d.label, d.confidence, d.x1, d.y1, d.x2, d.y2
+                FROM videos v JOIN frames f ON f.video_id = v.id
+                JOIN detections d ON d.video_id = f.video_id AND d.ordinal = f.ordinal
+                LEFT JOIN frames n ON n.video_id = f.video_id AND n.ordinal = f.ordinal + 1
+                WHERE v.id = ? AND v.shard = ?
+                  AND f.timestamp_us >= ? - cast(1000000 / v.fps AS INTEGER) - 1 AND f.timestamp_us < ?
+                ORDER BY f.timestamp_us
+            """, (video_id, shard, start_us, end_us))
+            samples = []
+            for r in rows:
+                if r["end_us"] <= start_us:
+                    continue
+                if not samples or samples[-1]["start_us"] != r["start_us"]:
+                    samples.append({"start_us": r["start_us"], "end_us": r["end_us"], "boxes": []})
+                samples[-1]["boxes"].append({"label": r["label"], "confidence": round(r["confidence"], 3),
+                                             "box": [r["x1"], r["y1"], r["x2"], r["y2"]]})
+        return samples
+
+    def headlights_indexed(self, shard):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM vehicle_light_runs WHERE shard = ?", (shard,)).fetchone() is not None
+
+    @staticmethod
+    def save_headlights(db, video_id, shard, pairs):
+        db.execute("DELETE FROM headlight_runs WHERE video_id = ?", (video_id,))
+        if pairs is not None:
+            db.execute("INSERT INTO headlight_runs VALUES (?, ?)", (video_id, shard))
+            db.execute("INSERT INTO vehicle_light_runs VALUES (?)", (shard,))
+            by_kind = {"headlight": [], "taillight": []}
+            for pair in pairs:
+                # Older callers supplied the six coordinates and times for white lamps only.
+                kind = pair[6] if len(pair) == 7 else "headlight"
+                by_kind[kind].append((shard, *pair[:6]))
+            for kind, table in (("headlight", "headlight_pairs"), ("taillight", "taillight_pairs")):
+                db.executemany(f"INSERT INTO {table} VALUES (?, ?, ?, ?, ?, ?, ?)",
+                               by_kind[kind])
+            rows = db.execute("""
+                SELECT f.ordinal, f.timestamp_us, 'car', d.x1, d.y1, d.x2, d.y2
+                FROM detections d JOIN frames f USING(video_id, ordinal)
+                WHERE d.video_id = ? AND d.label = 'car'
+                UNION ALL
+                SELECT f.ordinal, f.timestamp_us, p.kind, p.lx, p.ly, p.rx, p.ry
+                FROM vehicle_lamps p JOIN frames f ON f.video_id = ?
+                    AND f.timestamp_us >= p.start_us AND f.timestamp_us < p.end_us
+                WHERE p.shard = ? ORDER BY 1
+            """, (video_id, video_id, shard))
+            fps = db.execute("SELECT fps FROM videos WHERE id = ?", (video_id,)).fetchone()[0]
+            db.executemany("INSERT INTO vehicle_encounters VALUES (?, ?, ?, ?)",
+                           ((shard, *item) for item in encounter_frames(rows, fps)))
+
+    def headlight_ordinals(self, row, db, kind="headlight"):
+        return {r[0] for r in db.execute("""
+            SELECT DISTINCT f.ordinal FROM vehicle_lamps p JOIN frames f
+            ON f.video_id = ? AND f.timestamp_us >= p.start_us AND f.timestamp_us < p.end_us
+            WHERE p.shard = ? AND (? = 'all' OR p.kind = ?)
+        """, (row["id"], row["shard"], kind, kind))}
+
+    def headlight_window(self, video_id, shard, start, end, db, kind="headlight"):
+        from .headlights import PERIOD_US
+        rows = db.execute("""
+            SELECT p.* FROM vehicle_lamps p JOIN videos v ON v.shard = p.shard
+            WHERE v.id = ? AND p.shard = ? AND p.start_us > ? AND p.start_us < ? AND p.end_us > ?
+              AND (? = 'all' OR p.kind = ?)
+            ORDER BY p.start_us
+        """, (video_id, shard, start - PERIOD_US, end, start, kind, kind))
+        return [{"start_us": r["start_us"], "end_us": r["end_us"], "kind": r["kind"],
+                 "points": [r["lx"], r["ly"], r["rx"], r["ry"]]} for r in rows]
+
+    def publish(self, row, timestamps, detections=None, headlights=None):
         keys = tuple(row)
         columns = ", ".join(keys)
         parameters = ", ".join("?" for _ in keys)
@@ -207,6 +321,7 @@ class Store:
                         ((video_id, ordinal, label, conf, x1, y1, x2, y2)
                          for ordinal, label, conf, x1, y1, x2, y2 in detections),
                     )
+                self.save_headlights(db, video_id, row["shard"], headlights)
             if previous:
                 shutil.rmtree(self.shards / previous["shard"], ignore_errors=True)
 
@@ -254,9 +369,13 @@ class Store:
         return details
 
     def save_progress(self, progress):
-        temp = self.progress.with_suffix(".tmp")
-        temp.write_text(json.dumps(progress), encoding="utf-8")
-        temp.replace(self.progress)
+        destinations = [self.progress]
+        if progress["state"] == "finished" and progress.get("indexed"):
+            destinations.append(self.root / "last-successful-index.json")
+        for path in destinations:
+            temp = path.with_suffix(".tmp")
+            temp.write_text(json.dumps(progress), encoding="utf-8")
+            temp.replace(path)
 
     def read_progress(self):
         if not self.progress.exists():

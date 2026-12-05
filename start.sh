@@ -3,6 +3,15 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
+open_page=1
+for option in "$@"; do
+  case "$option" in
+    --mps) export DRIVESEARCH_DEVICE=mps ;;
+    --no-open) open_page=0 ;;
+    *) echo "Usage: ./start.sh [--mps] [--no-open]" >&2; exit 2 ;;
+  esac
+done
+
 # Locate virtual environment Python across macOS, Linux, and Windows (Git Bash/MSYS2/WSL)
 if [[ -x .venv/bin/python ]]; then
   PYTHON=".venv/bin/python"
@@ -41,30 +50,57 @@ open_browser() {
   fi
 }
 
-is_running() {
-  "$PYTHON" -c "
+running_device() {
+  "$PYTHON" - "$url" <<'PY'
 import urllib.request, json, sys
 try:
-    with urllib.request.urlopen('$url/api/status', timeout=1) as r:
-        data = json.loads(r.read().decode('utf-8'))
-        sys.exit(0 if 'google/siglip2-base-patch16-224' in data.get('model', '') else 1)
-except Exception:
-    sys.exit(1)
-" 2>/dev/null
+    with urllib.request.urlopen(sys.argv[1] + '/api/status', timeout=1) as response:
+        status = json.load(response)
+    if status.get('model') == 'google/siglip2-base-patch16-224':
+        print(status.get('device', 'unknown'))
+except (OSError, ValueError):
+    pass
+PY
 }
 
-if is_running; then
-  echo "DriveSearch is already running at $url/"
-  if [[ "${1:-}" != "--no-open" ]]; then
+device="$(running_device)"
+if [[ -n "$device" && "$DRIVESEARCH_DEVICE" != "auto" && "$device" != "$DRIVESEARCH_DEVICE" && -z "${DRIVESEARCH_PORT:-}" ]]; then
+  echo "DriveSearch on $port uses $device. Checking port 8766 for $DRIVESEARCH_DEVICE."
+  port=8766
+  url="http://127.0.0.1:$port"
+  device="$(running_device)"
+fi
+
+if [[ -n "$device" ]]; then
+  if [[ "$DRIVESEARCH_DEVICE" != "auto" && "$device" != "$DRIVESEARCH_DEVICE" ]]; then
+    echo "DriveSearch on $port uses $device. Choose a free port with DRIVESEARCH_PORT." >&2
+    exit 1
+  fi
+  echo "DriveSearch is already running on $device at $url/"
+  if [[ "$open_page" == 1 ]]; then
     open_browser "$url/"
   fi
   exit 0
 fi
 
-if [[ "${1:-}" != "--no-open" ]]; then
+if [[ "$DRIVESEARCH_DEVICE" == "mps" ]]; then
+  "$PYTHON" - <<'PY'
+import sys
+import torch
+
+if not torch.backends.mps.is_available():
+    sys.exit("DriveSearch cannot access the Apple GPU from this process. Run ./start.sh --mps in Mac Terminal.")
+if torch.arange(4, device="mps", dtype=torch.float32).sum().item() != 6:
+    sys.exit("The Apple GPU calculation failed.")
+print("Apple GPU calculation passed. Starting DriveSearch on MPS.", flush=True)
+PY
+fi
+
+if [[ "$open_page" == 1 ]]; then
   (
     for ((attempt=0; attempt<100; attempt++)); do
-      if is_running; then
+      device="$(running_device)"
+      if [[ -n "$device" && ("$DRIVESEARCH_DEVICE" == "auto" || "$device" == "$DRIVESEARCH_DEVICE") ]]; then
         open_browser "$url/"
         exit 0
       fi

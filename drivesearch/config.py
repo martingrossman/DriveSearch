@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,3 +21,31 @@ DEFAULT_FPS = 1.0
 MIN_FPS = 0.1
 MAX_FPS = 10.0
 DIM = 768
+
+
+def selected_source(data=DATA):
+    setting = data / "source.json"
+    if not setting.is_file():
+        return None
+    relative = json.loads(setting.read_text(encoding="utf-8"))["file"]
+    path = (data / relative).resolve()
+    if Path(relative).is_absolute() or not path.is_relative_to(data):
+        raise ValueError(f"Invalid source path in {setting}.")
+    return path
+
+
+def select_source(path, data=DATA):
+    setting = data / "source.json"
+    if path is None:
+        setting.unlink(missing_ok=True)
+        return
+    path = Path(path).expanduser().resolve()
+    if not path.is_file() or not path.is_relative_to(data):
+        raise ValueError(f"Select an existing file inside {data}.")
+    with tempfile.NamedTemporaryFile(mode="w", dir=data, delete=False, encoding="utf-8") as file:
+        json.dump({"file": path.relative_to(data).as_posix()}, file)
+        temporary = Path(file.name)
+    try:
+        temporary.replace(setting)
+    finally:
+        temporary.unlink(missing_ok=True)

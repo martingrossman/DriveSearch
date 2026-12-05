@@ -10,7 +10,10 @@ let searchRequest = null;
 let autoSearch = true;
 let showBoxes = true;
 let currentDrawnBoxes = [];
-const boxCache = new Map();
+const emptyBoxes = [];
+let boxWindow = null;
+let displayedTime = 0;
+let supportsHeadlights = false;
 
 const LABEL_COLORS = {
   pedestrian: "#10b981",
@@ -48,6 +51,11 @@ function size(bytes) {
   if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KiB";
   if (bytes < 1073741824) return (bytes / 1048576).toFixed(1) + " MiB";
   return (bytes / 1073741824).toFixed(1) + " GiB";
+}
+
+function segmentRange(hit) {
+  const subsecond = hit.end - hit.start < 1;
+  return timecode(hit.start, subsecond) + "–" + timecode(hit.end, subsecond);
 }
 
 function title(filename) {
@@ -102,6 +110,7 @@ function drawBoxes(boxes) {
   boxCanvas.hidden = false;
 
   requestAnimationFrame(() => {
+    if (currentDrawnBoxes !== boxes || !showBoxes || player.hidden) return;
     const { cW, cH, x, y, w, h } = getVideoActiveRect();
     if (boxCanvas.width !== cW || boxCanvas.height !== cH) {
       boxCanvas.width = cW;
@@ -111,6 +120,25 @@ function drawBoxes(boxes) {
     }
 
     for (const item of boxes) {
+      if (item.points) {
+        const [lx, ly, rx, ry] = item.points;
+        const tail = item.kind === "taillight";
+        ctx.strokeStyle = tail ? "#ff8086" : "#ffda80";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x + lx*w, y + ly*h);
+        ctx.lineTo(x + rx*w, y + ry*h);
+        ctx.stroke();
+        for (const [px, py] of [[lx, ly], [rx, ry]]) {
+          ctx.beginPath();
+          ctx.arc(x + px*w, y + py*h, 4, 0, 2*Math.PI);
+          ctx.stroke();
+        }
+        ctx.font = "bold 11px ui-monospace, monospace";
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.fillText(tail ? "Taillight pair" : "Headlight pair", x + lx*w, y + Math.min(ly, ry)*h - 7);
+        continue;
+      }
       const [x1, y1, x2, y2] = item.box;
       const bx = Math.round(x + x1 * w);
       const by = Math.round(y + y1 * h);
@@ -137,23 +165,36 @@ function drawBoxes(boxes) {
   });
 }
 
-async function updatePlayerBoxes() {
+function updatePlayerBoxes(time = player.currentTime) {
   if (!selected || !showBoxes || player.hidden) return;
-  const ord = Math.round(player.currentTime * (selected.fps || 1.0));
-  const key = `${selected.video_id}:${ord}`;
-  if (boxCache.has(key)) {
-    drawBoxes(boxCache.get(key));
+  displayedTime = time;
+  const windowNumber = Math.floor(time / 10);
+  const prefix = `/media/${selected.video_id}/${selected.shard}`;
+  const lightKind = selected.show_headlights ? selected.light_kind || "headlight" : "";
+  const key = prefix + ":" + windowNumber + ":" + lightKind;
+  if (boxWindow?.key !== key) {
+    const pending = {key, samples: [], lights: []};
+    boxWindow = pending;
+    Promise.all([
+      request(prefix + "/boxes?window=" + windowNumber),
+      lightKind ? request(prefix + (selected.light_kind ? "/lights" : "/headlights") +
+        "?window=" + windowNumber + "&kind=" + lightKind) : [],
+    ]).then(([samples, lights]) => {
+      if (boxWindow !== pending) return;
+      pending.samples = samples;
+      pending.lights = lights;
+      updatePlayerBoxes(displayedTime);
+    }).catch(() => {
+      if (boxWindow === pending) boxWindow = null;
+    });
+    drawBoxes(emptyBoxes);
     return;
   }
-  try {
-    const data = await request(`/api/boxes/${selected.video_id}/${ord}`);
-    boxCache.set(key, data.boxes || []);
-    if (selected && Math.round(player.currentTime * (selected.fps || 1.0)) === ord) {
-      drawBoxes(data.boxes || []);
-    }
-  } catch {
-    drawBoxes([]);
-  }
+  const stamp = Math.round(time * 1e6);
+  const boxes = boxWindow.samples.find(s => s.start_us <= stamp && stamp < s.end_us)?.boxes || emptyBoxes;
+  const lights = boxWindow.lights.filter(s => s.start_us <= stamp && stamp < s.end_us);
+  const items = lights.length ? [...boxes, ...lights] : boxes;
+  if (currentDrawnBoxes !== items) drawBoxes(items);
 }
 
 function loadMatch(hit, button, play) {
@@ -167,7 +208,7 @@ function loadMatch(hit, button, play) {
   $("match-time").textContent = timecode(hit.time, true);
   $("video-title").textContent = title(hit.filename);
   $("video-title").title = hit.filename;
-  $("video-segment").textContent = "Segment " + timecode(hit.start) + "–" + timecode(hit.end);
+  $("video-segment").textContent = "Segment " + segmentRange(hit);
   showMessage("playback-message", "");
   player.poster = hit.thumbnail;
   if (player.dataset.video !== hit.video) {
@@ -175,12 +216,8 @@ function loadMatch(hit, button, play) {
     player.src = hit.video + "#t=" + hit.time;
   }
   player.currentTime = hit.time;
-  if (hit.boxes && hit.boxes.length) {
-    boxCache.set(`${hit.video_id}:${hit.ordinal}`, hit.boxes);
-    drawBoxes(hit.boxes);
-  } else {
-    updatePlayerBoxes();
-  }
+  updatePlayerBoxes(hit.time);
+  drawBoxes([...(hit.boxes || []), ...(hit.headlights || [])]);
   if (play) {
     player.play().catch((error) => {
       if (error.name !== "AbortError" && error.name !== "NotAllowedError") {
@@ -195,6 +232,9 @@ function loadMatch(hit, button, play) {
 function renderResults(data) {
   const list = $("results");
   list.replaceChildren();
+  if (data.headlights_indexed === false) {
+    showMessage("query-message", "To search tracked vehicle lights, open Manage index and index footage with Two passes for fog.");
+  }
   $("results-count").textContent = data.frames
     ? data.results.length + " of " + (data.total_segments || 0) + " · " + data.search_ms.toFixed(1) + " ms scan"
     : "0 results";
@@ -221,14 +261,28 @@ function renderResults(data) {
     item.querySelector("img").src = hit.thumbnail;
     item.querySelector(".stamp").textContent = timecode(hit.time);
     item.querySelector(".result-name").textContent = filename;
-    item.querySelector(".result-range").textContent = timecode(hit.start) + "–" + timecode(hit.end);
+    item.querySelector(".result-range").textContent = segmentRange(hit);
     item.querySelector(".result-score").textContent = hit.score.toFixed(3);
     item.querySelector(".result-score").title = "Cosine similarity";
 
     const boxesContainer = item.querySelector(".result-boxes");
+    const sources = hit.encounter_id != null ? hit.encounter_sources :
+      [...new Set((hit.headlights || []).map(pair => pair.kind || "headlight"))];
+    for (const source of sources) {
+      const chip = document.createElement("span");
+      if (source === "car") {
+        chip.className = "box-chip";
+        chip.textContent = "YOLO car";
+      } else {
+        chip.className = "box-chip lamps " + source;
+        chip.textContent = (hit.evidence === "likely_vehicle" ? "Likely vehicle · " : "") + source + " pair";
+      }
+      boxesContainer.append(chip);
+    }
     if (boxesContainer && hit.boxes && hit.boxes.length) {
       const summary = {};
       for (const b of hit.boxes) {
+        if (hit.encounter_id != null && b.label === "car") continue;
         if (!summary[b.label] || b.confidence > summary[b.label]) {
           summary[b.label] = b.confidence;
         }
@@ -253,6 +307,7 @@ function renderResults(data) {
 
 async function doSearch() {
   const query = $("query").value.trim();
+  updateLikelyOption();
   if (!query) return;
   autoSearch = false;
   searchRequest?.abort();
@@ -262,7 +317,9 @@ async function doSearch() {
   $("search-button").disabled = true;
   $("results-count").textContent = "Searching…";
   try {
-    const data = await request("/api/search?" + new URLSearchParams({q: query}), {signal: controller.signal});
+    const params = new URLSearchParams({q: query});
+    if (!$("likely-option").hidden && $("include-likely").checked) params.set("include_likely", "true");
+    const data = await request("/api/search?" + params, {signal: controller.signal});
     if (searchRequest === controller) renderResults(data);
   } catch (error) {
     if (error.name !== "AbortError") {
@@ -273,6 +330,12 @@ async function doSearch() {
     if (searchRequest === controller) $("search-button").disabled = false;
   }
 }
+
+function updateLikelyOption() {
+  $("likely-option").hidden = !supportsHeadlights || !/\bcars?\b/i.test($("query").value);
+}
+$("query").addEventListener("input", updateLikelyOption);
+$("include-likely").addEventListener("change", doSearch);
 
 function renderProgress(progress) {
   const active = progress.state === "running";
@@ -303,7 +366,15 @@ function renderProgress(progress) {
 
 async function refreshStatus() {
   try {
-    const {stats, progress, device, model, default_fps: fps} = await request("/api/status");
+    const {stats, progress, device, model, default_fps: fps, source_file: sourceFile,
+      supports_fog_detector: supportsFog, supports_headlights: headlights,
+      supports_taillights: taillights} = await request("/api/status");
+    supportsHeadlights = Boolean(headlights);
+    $("headlight-example").hidden = !supportsHeadlights;
+    $("taillight-example").hidden = !taillights;
+    $("light-types").textContent = taillights ? "headlights and taillights" : "headlights";
+    updateLikelyOption();
+    $("index-source").textContent = sourceFile || "data/videos/";
     $("runtime").dataset.ready = "yes";
     $("runtime-text").textContent = "Local · " + device.toUpperCase();
     $("runtime").title = model;
@@ -314,18 +385,27 @@ async function refreshStatus() {
     $("index-details").textContent =
       stats.indexed_fps.map((rate) => rate + " FPS").join(", ") +
       (stats.indexed_fps.length ? " · " : "") + size(stats.thumbnail_bytes) + " thumbnails · " +
-      size(stats.proxy_bytes) + " playback copies · " + size(stats.video_bytes) + " source videos";
+      size(stats.proxy_bytes) + " playback copies · " + size(stats.video_bytes) + " source footage";
     if (!$("fps").dataset.initialized) {
       $("fps").value = progress.fps || fps;
+      $("detector-mode").value = progress.detector_mode || "single";
       $("fps").dataset.initialized = "yes";
     }
     renderProgress(progress);
+    if (!supportsFog) {
+      $("detector-mode").querySelector('[value="fog"]').disabled = true;
+      if ($("detector-mode").value === "fog") $("index-button").disabled = true;
+      $("index-details").textContent += " · Restart DriveSearch to use the updated indexer.";
+    } else {
+      $("detector-mode").disabled = progress.state === "running";
+      if (progress.state === "running" && progress.detector_mode) $("detector-mode").value = progress.detector_mode;
+    }
     if (!stats.frames && !selected) {
       $("empty-title").textContent = "No videos indexed yet";
-      $("empty-note").textContent = "Add videos to the library to start searching.";
+      $("empty-note").textContent = sourceFile ? "Open Manage index to index the selected file." : "Add videos to the library to start searching.";
     }
     if (stats.frames && autoSearch) {
-      $("query").value = document.querySelector(".chip").textContent;
+      $("query").value = sourceFile ? "road scene" : document.querySelector(".chip").textContent;
       doSearch();
     }
   } catch {
@@ -356,7 +436,7 @@ $("index-form").addEventListener("submit", async (event) => {
     await request("/api/index", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({fps: Number($("fps").value)}),
+      body: JSON.stringify({fps: Number($("fps").value), detector_mode: $("detector-mode").value}),
     });
     renderProgress({state: "running", stage: "Starting indexing"});
   } catch (error) {
@@ -384,20 +464,18 @@ $("toggle-boxes")?.addEventListener("click", () => {
   }
 });
 
-player.addEventListener("timeupdate", updatePlayerBoxes);
-player.addEventListener("seeked", updatePlayerBoxes);
-player.addEventListener("pause", updatePlayerBoxes);
-player.addEventListener("loadedmetadata", () => {
-  if (currentDrawnBoxes.length) drawBoxes(currentDrawnBoxes);
-  else updatePlayerBoxes();
-});
-player.addEventListener("loadeddata", () => {
-  if (currentDrawnBoxes.length) drawBoxes(currentDrawnBoxes);
-  else updatePlayerBoxes();
-});
-player.addEventListener("canplay", () => {
-  if (currentDrawnBoxes.length) drawBoxes(currentDrawnBoxes);
-});
+for (const event of ["seeked", "pause", "loadeddata"]) {
+  player.addEventListener(event, () => updatePlayerBoxes());
+}
+if ("requestVideoFrameCallback" in player) {
+  function onVideoFrame(now, frame) {
+    updatePlayerBoxes(frame.mediaTime);
+    player.requestVideoFrameCallback(onVideoFrame);
+  }
+  player.requestVideoFrameCallback(onVideoFrame);
+} else {
+  player.addEventListener("timeupdate", () => updatePlayerBoxes());
+}
 window.addEventListener("resize", () => {
   if (currentDrawnBoxes.length) drawBoxes(currentDrawnBoxes);
 });

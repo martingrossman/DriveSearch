@@ -50,16 +50,23 @@ Write-Host "Running test suite..."
 Write-Host "Downloading SigLIP 2 model weights..."
 & $python -m drivesearch download-model
 
-Write-Host "Downloading licensed demo videos..."
-& $python -m drivesearch download-videos
+$verifyArgs = @()
+$selectedSource = & $python -c 'from drivesearch.config import selected_source; print(selected_source() or str())'
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (-not $selectedSource) {
+    Write-Host "Downloading licensed demo videos..."
+    & $python -m drivesearch download-videos
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $verifyArgs = @("--demo")
+}
 
 $env:HF_HUB_OFFLINE = "1"
 
-Write-Host "Indexing demo library..."
+Write-Host "Indexing selected footage..."
 & $python -m drivesearch index --fps 1
 
 Write-Host "Verifying application endpoints..."
-& $python -m drivesearch verify --demo
+& $python -m drivesearch verify @verifyArgs
 
 Write-Host "Running initial benchmark..."
 & $python -m drivesearch benchmark
