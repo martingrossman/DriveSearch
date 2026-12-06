@@ -12,8 +12,24 @@ from .encounters import BODY, HEAD, TAIL
 from .weather import weather_intent, weather_prompts, weather_scores
 
 
+# The detector stores YOLO's "person" class as "pedestrian", so queries must ask for that label.
+LABEL_ALIASES = {"person": "pedestrian", "people": "pedestrian", "persons": "pedestrian"}
+
+
 def query_labels(query):
-    return [word for word in VOCABULARY if re.search(rf"\b{re.escape(word)}(?:s|es)?\b", query, re.I)]
+    """Return detector labels named in the query, in vocabulary order.
+
+    Longer labels claim their words first, so "police car" does not also require a plain "car" box.
+    """
+    remaining = query
+    found = set()
+    terms = [word for word in VOCABULARY if word not in LABEL_ALIASES] + list(LABEL_ALIASES)
+    for term in sorted(terms, key=len, reverse=True):
+        pattern = rf"\b{re.escape(term)}(?:s|es)?\b"
+        if re.search(pattern, remaining, re.I):
+            found.add(LABEL_ALIASES.get(term, term))
+            remaining = re.sub(pattern, " ", remaining, flags=re.I)
+    return [word for word in VOCABULARY if word in found]
 
 
 def cosine(vectors, query):

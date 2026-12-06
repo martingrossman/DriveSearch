@@ -85,3 +85,14 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(query_labels("cars in heavy snowfall"), ["car"])
         self.assertEqual(query_labels("truck and bicycle"), ["truck", "bicycle"])
         self.assertEqual(query_labels("Wet pavement and rain while driving"), [])
+
+    def test_query_labels_use_stored_names_and_prefer_longer_labels(self):
+        from drivesearch.search import query_labels
+        # The detector saves YOLO's person class as pedestrian.
+        self.assertEqual(query_labels("person crossing the road"), ["pedestrian"])
+        self.assertEqual(query_labels("people walking in the rain"), ["pedestrian"])
+        # A police car or fire truck must not also require a separate car or truck box.
+        self.assertEqual(query_labels("police car at night"), ["police car"])
+        self.assertEqual(query_labels("Fire trucks in fog"), ["fire truck"])
+        self.assertEqual(query_labels("a police car next to a car"), ["car", "police car"])
+        self.assertEqual(query_labels("traffic lights and a stop sign"), ["traffic light", "stop sign"])

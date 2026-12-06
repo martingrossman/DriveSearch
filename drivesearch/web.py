@@ -10,10 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from typing import Literal
+from urllib.parse import urlsplit
 
 import anyio
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
@@ -86,6 +87,19 @@ def create_app(store=None, encoder=None):
             app.state.executor.shutdown(wait=True, cancel_futures=True)
 
     app = FastAPI(title="DriveSearch", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    @app.middleware("http")
+    async def reject_cross_site_writes(request: Request, call_next):
+        # A JSON content type forces a CORS preflight, which this server never approves, and a
+        # foreign Origin is refused outright. Together they stop other sites from posting here.
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin is not None and urlsplit(origin).netloc != request.headers.get("host"):
+                return JSONResponse({"detail": "Cross-site requests are not allowed."}, status_code=403)
+            content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
+            if content_type != "application/json":
+                return JSONResponse({"detail": "Send this request as application/json."}, status_code=415)
+        return await call_next(request)
+
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
