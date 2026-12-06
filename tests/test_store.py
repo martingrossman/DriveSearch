@@ -49,6 +49,18 @@ class StoreTest(unittest.TestCase):
         with self.store.lock("index"):
             self.assertEqual(self.store.read_progress()["state"], "running")
         self.assertEqual(self.store.read_progress()["state"], "interrupted")
+
+    def test_playback_boxes_use_capture_times_across_window_boundaries(self):
+        row = self.publish("timed", 10, [9_940_000, 10_024_000, 10_400_000])
+        with self.store.connect() as db:
+            db.execute("UPDATE videos SET duration = 11 WHERE id = ?", (row["id"],))
+            db.executemany("INSERT INTO detections VALUES (?, ?, 'car', .8, .1, .2, .3, .4)",
+                           [(row["id"], 0), (row["id"], 1)])
+        window = self.store.playback_boxes(row["id"], "timed", 10_000_000, 20_000_000)
+        self.assertEqual([(s["start_us"], s["end_us"]) for s in window],
+                         [(9_940_000, 10_024_000), (10_024_000, 10_124_000)])
+        self.assertEqual(window[0]["boxes"][0]["label"], "car")
+        self.assertEqual(self.store.playback_boxes(row["id"], "old", 0, 10_000_000), [])
         self.store.save_progress({"state": "finished"})
         self.assertEqual(self.store.read_progress()["state"], "finished")
 

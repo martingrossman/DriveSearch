@@ -44,4 +44,7 @@ class MediaTest(unittest.TestCase):
                 break
         self.assertEqual(len(samples), 3)
         self.assertEqual(samples[0][0], 0)
-        self.assertLessEqual(max(samples[0][1].size), 1280)
+        # Camera frames stay at full resolution: box verification crops small, distant objects from them.
+        self.assertEqual(samples[0][1].mode, "RGB")
+        self.assertGreater(max(samples[0][1].size), 1280)
+        self.assertEqual([stamp for stamp, _ in samples], sorted({stamp for stamp, _ in samples}))

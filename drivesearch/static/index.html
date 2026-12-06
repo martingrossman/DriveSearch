@@ -6,14 +6,15 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#111414">
   <title>DriveSearch</title>
-  <link rel="stylesheet" href="/static/style.css?v=2.0">
-  <script src="/static/app.js?v=2.0" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=2.3">
+  <script src="/static/app.js?v=2.6" defer></script>
 </head>
 <body>
   <header class="top">
     <div class="top-inner">
       <a class="brand" href="/" aria-label="DriveSearch home"><span class="brand-mark" aria-hidden="true"></span>DriveSearch</a>
       <div class="top-actions">
+        <a class="storage-link" id="review-link" href="/review" hidden>Detection review</a>
         <a class="storage-link" href="/static/storage-calculator.html">Storage calculator</a>
         <span class="runtime" id="runtime"><span class="dot"></span><span id="runtime-text">Connecting</span></span>
       </div>
@@ -30,12 +31,15 @@
         <input id="query" type="search" maxlength="400" placeholder="Fog on a highway, a dog, a red truck…" required>
         <button class="primary" type="submit" id="search-button">Search <span aria-hidden="true">↵</span></button>
       </form>
+      <label id="likely-option" hidden><input type="checkbox" id="include-likely"> Include likely vehicles from <span id="light-types">headlights</span></label>
       <div class="examples" aria-label="Example searches">
         <button type="button" class="chip">Foggy</button>
         <button type="button" class="chip">Clear</button>
         <button type="button" class="chip">Sunny</button>
         <button type="button" class="chip">Snow</button>
         <button type="button" class="chip">Rain</button>
+        <button type="button" class="chip" id="headlight-example" hidden>Oncoming headlights</button>
+        <button type="button" class="chip" id="taillight-example" hidden>Taillights</button>
         <button type="button" class="chip">A pedestrian crossing the street</button>
       </div>
       <p id="query-message" class="message" role="status" hidden></p>
@@ -84,17 +88,22 @@
         <button id="library-toggle" class="subtle" type="button" aria-expanded="false" aria-controls="library-settings">Manage index</button>
       </div>
       <dl class="stats">
-        <div><dt>Videos</dt><dd id="stat-videos">—</dd></div>
+        <div><dt>Recordings</dt><dd id="stat-videos">—</dd></div>
         <div><dt>Sampled frames</dt><dd id="stat-frames">—</dd></div>
         <div><dt>Footage</dt><dd id="stat-duration">—</dd></div>
         <div><dt>Embeddings + SQLite</dt><dd id="stat-storage">—</dd></div>
       </dl>
       <div id="library-settings" hidden>
-        <p>Copy footage into <code>data/videos/</code> and index the library. Using a different sampling rate reindexes existing videos.</p>
+        <p>Index source <code id="index-source">data/videos/</code></p>
         <form id="index-form">
           <label for="fps">Frames per second</label>
           <input type="number" id="fps" min="0.1" max="10" step="any" value="1" required>
-          <button class="subtle" id="index-button" type="submit">Index videos</button>
+          <label for="detector-mode">Object detection</label>
+          <select id="detector-mode">
+            <option value="single">Single pass</option>
+            <option value="fog">Two passes for fog</option>
+          </select>
+          <button class="subtle" id="index-button" type="submit">Index footage</button>
         </form>
         <p id="index-details" class="mono muted"></p>
       </div>

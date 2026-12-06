@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark"><title>Detection review · DriveSearch</title>
+  <link rel="stylesheet" href="/static/style.css?v=2.3">
+  <link rel="stylesheet" href="/static/review.css?v=5">
+  <script defer src="/static/review.js?v=8"></script>
+</head>
+<body>
+  <header class="top"><div class="top-inner">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>DriveSearch</a>
+    <a class="storage-link" href="/">Search footage</a>
+  </div></header>
+  <main>
+    <section class="review-heading"><div><h1>Detection review</h1><p id="stats" class="subtitle" role="status">Loading camera collection…</p></div></section>
+    <details id="audit" hidden>
+      <summary>Annotation report &amp; backup</summary>
+      <p id="audit-count" role="status"></p>
+      <div id="audit-classes"></div><p id="audit-relabels"></p>
+      <a href="/api/review/annotations.sqlite3" download>Download annotation backup</a>
+      <p id="comparison-link" hidden><a href="/review/comparison">Compare detector predictions</a></p>
+      <p id="scene-comparison-link" hidden><a href="/review/scene-comparison">Compare scene search models</a></p>
+    </details>
+    <form id="filters" class="filters">
+      <label>Evidence<select id="model" aria-label="Evidence"><option value="all">All frames</option><option value="yolo">YOLO-World v2 · objects</option><option value="candidates">Weak vehicle candidates</option><option value="siglip">SigLIP 2 · scene scores</option><option value="tracks" id="track-option" hidden>Object tracks</option><option value="lamps">Lamp tracker · light pairs</option></select></label>
+      <label>Recording<select id="recording" aria-label="Recording"><option value="">All recordings</option></select></label>
+      <label id="label-filter" hidden><span id="label-caption">Label</span><select id="label"></select></label>
+      <label id="track-source-filter" hidden>Track samples<select id="track-source"><option value="all">Detected and estimated</option><option value="observed">Detected</option><option value="estimated">Estimated only</option></select></label>
+      <label id="support-filter" hidden>Supporting evidence<select id="support"><option value="supported">Nearby box or lamp pair</option><option value="unsupported">No supporting evidence</option><option value="all">All candidates</option></select></label>
+      <label id="confidence-filter" hidden>Minimum YOLO confidence<select id="confidence"><option value="0">All detections</option><option value=".3">30%</option><option value=".5">50%</option><option value=".7">70%</option><option value=".9">90%</option></select></label>
+      <label id="status-filter" hidden>Review status<select id="status"><option value="any">All decisions</option><option value="pending">Pending</option><option value="correct">Correct</option><option value="relabeled">Relabeled</option><option value="false_positive">False positive</option></select></label>
+    </form>
+    <div class="review-bar"><div class="queue-tools"><button class="primary" id="start-review" hidden>Review pending boxes</button><p id="range" aria-live="polite">Loading frames…</p></div><nav aria-label="Gallery pages">
+      <button id="prev" class="subtle" disabled>← Previous</button><button id="next" class="subtle" disabled>Next →</button>
+    </nav></div>
+    <p id="track-focus" hidden><span></span> · <a href="/review?view=tracks">Show all tracks</a></p>
+    <p id="error" role="alert" hidden></p>
+    <div id="grid" class="grid" aria-label="Camera frames"></div>
+  </main>
+  <dialog id="detail" aria-labelledby="picture-title">
+    <div class="detail-tools"><h2 id="picture-title"></h2><div class="step-tools">
+      <button id="back-frame" class="subtle" title="Previous frame (left arrow)" aria-label="Previous frame">←</button>
+      <button id="forward-frame" class="subtle" title="Next frame (right arrow)" aria-label="Next frame">→</button>
+      <button id="close" class="subtle">Close</button>
+    </div></div>
+    <div class="picture" id="picture"><img id="original" alt="Selected camera frame"><div class="overlay" id="overlay" aria-hidden="true"></div></div>
+    <div class="detail-links"><span id="frame-info" class="mono"></span>
+      <a id="raw" target="_blank" rel="noopener">Original JPEG ↗</a><a id="play" target="_blank" rel="noopener">Play from here ↗</a>
+    </div>
+    <section class="review-editor" aria-label="Review selected detection" id="editor" hidden>
+      <div class="editor-heading"><div><strong id="selected-name"></strong> <span id="selected-status" class="decision-state"></span></div>
+        <div><button id="reset-box" class="subtle" hidden>Reset decision</button>
+        <button id="undo" class="subtle" disabled>Undo <kbd>Z</kbd></button></div></div>
+      <div class="decisions" id="decisions"><button id="correct" class="action accept">Correct <kbd>K</kbd></button>
+        <button id="relabel" class="action">Change class <kbd>L</kbd></button>
+        <button id="reject" class="action reject">False positive <kbd>X</kbd></button>
+        <button id="next-box" class="subtle" title="Select next box">Next box <kbd>J</kbd></button></div>
+      <form id="class-form" hidden>
+        <label for="new-class">New class</label><input id="new-class" list="class-names" maxlength="80" autocomplete="off" placeholder="Choose or type a class" required>
+        <datalist id="class-names"></datalist><button class="action accept" type="submit">Apply</button>
+        <button class="subtle" type="button" id="cancel-class">Cancel</button>
+      </form>
+      <p class="review-notice" id="review-notice" role="status" aria-live="polite"></p>
+    </section>
+    <div class="evidence">
+      <section><h3 id="box-heading">YOLO-World v2</h3><div id="boxes"></div></section>
+      <section><h3>SigLIP 2</h3><p class="hint">Frame-to-prompt cosine similarity</p><div id="scores"></div></section>
+      <section><h3>Lamp tracker</h3><div id="lights"></div></section>
+    </div>
+  </dialog>
+</body></html>

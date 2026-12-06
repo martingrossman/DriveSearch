@@ -64,6 +64,10 @@ REFERENCES = {
         "a snow-covered road on a gray winter day without direct sunlight",
         "a dashcam image of a road at night under a dark sky",
     ),
+    "artificial_glare": (
+        "two bright oncoming vehicle headlights glowing through fog on a dim road",
+        "vehicle headlights and street lamps lighting up the mist around a dark road",
+    ),
 }
 
 
@@ -76,7 +80,10 @@ class WeatherRule:
 
 RULES = {
     "clear": WeatherRule(("poor_daylight", "fog", "snow", "rain", "overcast", "water", "graphics"), .105, .020),
-    "sunny": WeatherRule(("poor_daylight", "snow", "rain", "water", "graphics"), .100, .015),
+    "sunny": WeatherRule(
+        ("poor_daylight", "fog", "artificial_glare", "overcast", "night", "snow", "rain", "water", "graphics"),
+        .100, .015,
+    ),
     "fog": WeatherRule(("sunny", "clear", "snow", "rain", "clear_night", "graphics"), .105, .025),
     "snow": WeatherRule(("fog", "rain", "clear", "sunny", "overcast", "graphics"), .075, .015),
     "rain": WeatherRule(("fog", "snow", "clear", "sunny", "overcast", "night", "graphics"), .105, .025),
@@ -84,7 +91,7 @@ RULES = {
 
 TERMS = {
     "clear": r"(?:clear(?: blue)?|blue) sk(?:y|ies)|clear (?:weather|day|conditions|visibility)",
-    "sunny": r"sunny|suyyn|sunshine|(?:bright|direct) sunlight",
+    "sunny": r"sunny|suyyn|sunshine|(?:bright\s+|direct\s+)?sunlight|(?:the\s+)?sun",
     "fog": r"fog(?:gy)?|mist(?:y)?",
     "snow": r"snow(?:y|ing|fall)?",
     "rain": r"rain(?:y|ing|fall)?",
@@ -92,12 +99,13 @@ TERMS = {
 CONDITION = re.compile("|".join(rf"\b(?P<{name}>{terms})\b" for name, terms in TERMS.items()), re.I)
 NEGATED = re.compile(r"\b(?:not|no|without|non)[\s-]+(?:very\s+|a\s+)?$", re.I)
 ALTERNATIVE = (
-    r"sunny|sunshine|fog(?:gy)?|mist(?:y)?|snow(?:y|ing|fall)?|rain(?:y|ing|fall)?|"
+    rf"{TERMS['sunny']}|fog(?:gy)?|mist(?:y)?|snow(?:y|ing|fall)?|rain(?:y|ing|fall)?|"
     r"cloudy|overcast|night|clear(?: skies| weather)?"
 )
 OR_BEFORE = re.compile(rf"\b(?:{ALTERNATIVE})\s+or\s+$", re.I)
 OR_AFTER = re.compile(rf"^\s+or\s+(?:{ALTERNATIVE})\b", re.I)
 OBJECT = {
+    "sunny": re.compile(r"^[-\s]+(?:visors?|roofs?|glasses|shades?|screens?)\b", re.I),
     "fog": re.compile(r"^[-\s]+(?:lights?|lamps?)\b", re.I),
     "snow": re.compile(r"^[-\s]+(?:tires?|tyres?|chains?)\b", re.I),
 }

@@ -47,6 +47,10 @@ h1 { font-size: clamp(40px, 6.7vw, 83px); line-height: 1; letter-spacing: -.072e
 .primary:hover { background: #ddffb9; }
 .primary span { color: #3e5a36; }
 .examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+#likely-option { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; color: var(--muted); font-size: 13px; }
+#include-likely { accent-color: var(--accent); }
+.box-chip.lamps { color: #ffda80; border-color: #88734e; }
+.box-chip.taillight { color: #ff9a9f; border-color: #925b63; }
 .chip, .subtle { border: 1px solid var(--line); background: #1b211e; border-radius: 7px; color: #c6d1c9; padding: 7px 10px; font-size: 12px; }
 .chip:hover, .subtle:hover { color: var(--text); border-color: #789168; }
 .message { padding-top: 10px; font-size: 13px; line-height: 1.4; color: #e7c491; }
@@ -96,7 +100,8 @@ dt { color: var(--muted); font-size: 11px; margin-bottom: 6px; }
 dd { margin: 0; font: 16px var(--mono); }
 #library-settings, .progress-panel { padding: 15px 17px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; line-height: 1.5; }
 #index-form { margin-top: 12px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-#fps { width: 70px; border: 1px solid var(--line); border-radius: 6px; padding: 6px; background: #111612; color: var(--text); }
+#fps, #detector-mode { border: 1px solid var(--line); border-radius: 6px; padding: 6px; background: #111612; color: var(--text); font: inherit; }
+#fps { width: 70px; }
 #index-details { margin-top: 10px; font-size: 11px; }
 progress { appearance: none; width: 100%; height: 6px; margin-top: 8px; accent-color: var(--accent); }
 progress::-webkit-progress-bar { background: #344038; border-radius: 99px; }

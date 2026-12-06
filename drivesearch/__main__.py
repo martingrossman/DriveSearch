@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-from .config import DATA, DEFAULT_FPS, MODEL, MODEL_DIR, MODEL_FILES, REVISION, SOURCES, VIDEOS
+from .config import DATA, DEFAULT_FPS, MODEL, MODEL_DIR, MODEL_FILES, REVISION, SOURCES, VIDEOS, select_source, selected_source
 
 MODEL_SHA256 = "612923381c76ec5a9bed335d1c48827e3f2e506ac31b044b63b2031fadee6a0b"
 BENCH_QUERIES = (
@@ -137,6 +137,10 @@ def verify_app(store, encoder, demo=False):
     original = store.stats()
     if original["frames"] == 0:
         raise RuntimeError("Index the video library before verification.")
+    if store.single_file:
+        expected = store.single_file.relative_to(store.videos).as_posix()
+        if set(store.rows()) != {expected}:
+            raise RuntimeError("The index does not contain exactly the selected source.")
     if demo:
         expected = {"demo/" + item["filename"] for item in json.loads(SOURCES.read_text(encoding="utf-8"))}
         missing = expected - store.rows().keys()
@@ -151,7 +155,8 @@ def verify_app(store, encoder, demo=False):
             if content not in response.text:
                 raise RuntimeError(f"Unexpected application content at {path}.")
         client.get("/api/status").raise_for_status()
-        for query in BENCH_QUERIES:
+        queries = BENCH_QUERIES if demo else ("the view ahead from the camera",)
+        for query in queries:
             response = client.get("/api/search", params={"q": query})
             response.raise_for_status()
             results = response.json()["results"]
@@ -172,7 +177,7 @@ def verify_app(store, encoder, demo=False):
     print(json.dumps({"device": encoder.device, "checks": checks}, indent=2))
 
 
-def benchmark(store, encoder, indexing, iterations):
+def benchmark(store, encoder, indexing, iterations, destination):
     from .search import search
 
     stats = store.stats()
@@ -203,8 +208,7 @@ def benchmark(store, encoder, indexing, iterations):
         "search_iterations": iterations, "warm_query_ms": measure("elapsed_ms"),
         "warm_text_encoder_ms": measure("encode_ms"), "warm_exact_scan_and_merge_ms": measure("search_ms"),
     }
-    destination = DATA / "benchmark.json"
-    with tempfile.NamedTemporaryFile(mode="w", dir=DATA, delete=False, encoding="utf-8") as file:
+    with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False, encoding="utf-8") as file:
         json.dump(report, file, indent=2)
         file.write("\n")
         temporary = file.name
@@ -219,17 +223,34 @@ def main():
     commands.add_parser("download-model")
     commands.add_parser("download-videos")
     commands.add_parser("stats")
+    source = commands.add_parser("source", help="Show or select the persistent index input.")
+    choice = source.add_mutually_exclusive_group()
+    choice.add_argument("file", nargs="?", type=Path, help="Index only this media file inside the data directory.")
+    choice.add_argument("--videos", action="store_true", help="Switch back to the data/videos library.")
+    choice.add_argument("--prq", action="store_true", help="Review all camera Parquets under data/prq in a separate index.")
     index = commands.add_parser("index")
-    index.add_argument("--fps", type=float, default=DEFAULT_FPS)
+    index.add_argument("--fps", type=float)
     index.add_argument("--batch-size", type=int, default=24)
     index.add_argument("--force", action="store_true")
+    index.add_argument("--detector-mode", choices=["single", "fog"], help="Reuse the last mode if omitted.")
     verify = commands.add_parser("verify")
     verify.add_argument("--demo", action="store_true")
     bench = commands.add_parser("benchmark")
     bench.add_argument("--iterations", type=int, default=25)
     bench.add_argument("--reindex", action="store_true")
     bench.add_argument("--fps", type=float, default=DEFAULT_FPS)
-    for command in (index, verify, bench):
+    bench.add_argument("--detector-mode", choices=["single", "fog"], help="Detector to use with --reindex.")
+    comparison = commands.add_parser("compare-detector", help="Compare experimental crop classifications with saved Parquet box reviews.")
+    comparison.add_argument("--development-recording", action="append", default=[], metavar="PATH",
+                            help="Report this recording separately from other recordings. Repeat for adjacent clips from the same drive.")
+    comparison.add_argument("--include-pending", action="store_true", help="Also preview suggestions for unreviewed boxes.")
+    scenes = commands.add_parser("compare-scenes", help="Compare open-text scene rankings on a sample of local footage.")
+    scenes.add_argument("--download", action="store_true", help="Fetch the pinned NaFlex and BLIP weights before comparing.")
+    scenes.add_argument("--query", action="append", help="Compare this phrase. Repeat for multiple phrases.")
+    scenes.add_argument("--samples-per-recording", type=int, default=4)
+    scenes.add_argument("--development-recording", action="append", default=[], metavar="PATH")
+    scenes.add_argument("--judgments", type=Path, help="Optional JSON relevance judgments keyed by recording, microseconds and query.")
+    for command in (index, verify, bench, comparison, scenes):
         command.add_argument("--device", choices=["auto", "mps", "cuda", "cpu"],
                              default=os.environ.get("DRIVESEARCH_DEVICE", "auto"))
     args = parser.parse_args()
@@ -239,6 +260,35 @@ def main():
         return 0
     if args.action == "download-videos":
         download_videos()
+        return 0
+    if args.action == "source":
+        if args.file is not None:
+            from .media import EXTENSIONS
+
+            if args.file.suffix.lower() not in EXTENSIONS:
+                parser.error(f"Unsupported source file extension: {args.file.suffix}")
+            select_source(args.file)
+        elif args.prq:
+            if not (DATA / "prq").is_dir():
+                parser.error("The data/prq folder does not exist.")
+            select_source(DATA / "prq")
+        elif args.videos:
+            select_source(None)
+        print(selected_source() or VIDEOS)
+        return 0
+
+    if args.action == "compare-detector":
+        from .detector_comparison import compare
+        compare(args.device, set(args.development_recording), args.include_pending)
+        return 0
+
+    if args.action == "compare-scenes":
+        from .scene_comparison import QUERIES, compare
+        if not 1 <= args.samples_per_recording <= 100:
+            parser.error("--samples-per-recording must be between 1 and 100")
+        judgments = json.loads(args.judgments.read_text(encoding="utf-8")) if args.judgments else None
+        compare(args.device, args.query or QUERIES, args.samples_per_recording, set(args.development_recording),
+                args.download, judgments)
         return 0
 
     from .store import Store
@@ -255,10 +305,9 @@ def main():
     if args.action == "index":
         if not 1 <= args.batch_size <= 96:
             parser.error("--batch-size must be between 1 and 96.")
-        previous = store.read_progress()
-        outcome = index_library(store, encoder, args.fps, args.batch_size, args.force, progress_reporter())
-        if outcome["state"] == "finished" and outcome["indexed"]:
-            (store.root / "last-successful-index.json").write_text(json.dumps(outcome), encoding="utf-8")
+        fps = args.fps if args.fps is not None else (2.0 if store.review else DEFAULT_FPS)
+        outcome = index_library(store, encoder, fps, args.batch_size, args.force, progress_reporter(),
+                                detector_mode=args.detector_mode)
         print(json.dumps(outcome, indent=2))
         return 0 if outcome["state"] == "finished" else 1
     if args.action == "verify":
@@ -267,23 +316,32 @@ def main():
 
     if args.iterations < 2:
         parser.error("--iterations must be at least 2.")
+    destination = (store.root if store.single_file or store.review else DATA) / "benchmark.json"
     if args.reindex:
         with tempfile.TemporaryDirectory(prefix="benchmark-index-", dir=DATA) as temporary:
-            scratch = Store(temporary, store.videos)
-            result = index_library(scratch, encoder, args.fps, batch_size=24, announce=progress_reporter())
+            scratch = Store(temporary, store.videos, single_file=store.single_file, review=store.review)
+            mode = args.detector_mode or store.read_progress().get("detector_mode", "single")
+            result = index_library(scratch, encoder, args.fps, batch_size=24,
+                                   announce=progress_reporter(), detector_mode=mode)
             if result["state"] != "finished":
                 raise RuntimeError(f"Benchmark indexing failed: {result['errors']}")
-            benchmark(scratch, Encoder(args.device), result, args.iterations)
+            benchmark(scratch, Encoder(args.device), result, args.iterations, destination)
     else:
         last_index = store.root / "last-successful-index.json"
-        report = json.loads(last_index.read_text(encoding="utf-8")) if last_index.is_file() else store.read_progress()
-        benchmark(store, encoder, report, args.iterations)
+        report = store.read_progress()
+        if (report["state"] != "finished" or not report.get("indexed")) and last_index.is_file():
+            report = json.loads(last_index.read_text(encoding="utf-8"))
+        benchmark(store, encoder, report, args.iterations, destination)
     return 0
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (RuntimeError, ValueError, BlockingIOError, OSError) as error:
+    except BlockingIOError:
+        print("DriveSearch: Another indexer is updating this database. "
+              "The website shows its progress under Manage index.", file=sys.stderr)
+        sys.exit(1)
+    except (RuntimeError, ValueError, OSError) as error:
         print(f"DriveSearch: {error}", file=sys.stderr)
         sys.exit(1)

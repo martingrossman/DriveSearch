@@ -22,10 +22,8 @@ class Media:
 
 def probe(path: Path) -> Media:
     if path.suffix.lower() == ".parquet":
-        from .camera_reader import CameraReader
-        with CameraReader(path) as reader:
-            return Media(max(0.0, reader.duration), 0, False)
-
+        from . import camera_parquet
+        return Media(camera_parquet.duration(path), -1, False)
     with av.open(str(path)) as container:
         videos = [s for s in container.streams.video if not (s.disposition & type(s.disposition).attached_pic)]
         if not videos:
@@ -48,14 +46,12 @@ def probe(path: Path) -> Media:
         return Media(max(0.0, duration), video.index, direct)
 
 
-def frames(path: Path, media: Media, fps: float):
+def frames(path: Path, media: Media, fps: float, *, max_video_side=384):
     """Yield the first decoded frame at or after each sampling boundary."""
     if path.suffix.lower() == ".parquet":
-        from .camera_reader import CameraReader
-        with CameraReader(path) as reader:
-            yield from reader.frames(fps=fps, max_dim=1280, relative=True)
+        from . import camera_parquet
+        yield from camera_parquet.frames(path, fps)
         return
-
     with av.open(str(path)) as container:
         stream = container.streams[media.video_stream]
         stream.codec_context.thread_count = 4
@@ -73,7 +69,7 @@ def frames(path: Path, media: Media, fps: float):
             next_sample = math.floor((timestamp + 1e-6) * fps) + 1
             sar = stream.sample_aspect_ratio or 1
             display_width = frame.width * float(sar)
-            scale = min(1.0, 384 / max(display_width, frame.height))
+            scale = min(1.0, max_video_side / max(display_width, frame.height))
             converted = frame.reformat(
                 width=max(1, round(display_width * scale)),
                 height=max(1, round(frame.height * scale)), format="rgb24",
@@ -87,11 +83,9 @@ def frames(path: Path, media: Media, fps: float):
 
 def make_proxy(source: Path, media: Media, destination: Path):
     if source.suffix.lower() == ".parquet":
-        from .camera_reader import CameraReader
-        with CameraReader(source) as reader:
-            reader.export_video(destination, max_dim=1920)
+        from . import camera_parquet
+        camera_parquet.make_proxy(source, media.duration, destination)
         return
-
     # Keep a browser-compatible copy beside its embeddings; leave the input untouched.
     cmd = [
         imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
