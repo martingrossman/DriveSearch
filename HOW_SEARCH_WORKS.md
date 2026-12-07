@@ -20,10 +20,13 @@ This document explains, in plain English and with concrete code examples, how Dr
    - [How DriveSearch Searches Across Multiple Files](#how-drivesearch-searches-across-multiple-files)
    - [4 Huge Reasons Why DriveSearch Avoids Giant Monolithic Files](#4-huge-reasons-why-drivesearch-avoids-giant-monolithic-files)
 6. [The Two-Pass Search Algorithm Explained](#6-the-two-pass-search-algorithm-explained)
-   - [Pass 1: The Fast Math Sprint (Matrix Multiplications)](#pass-1-the-fast-math-sprint-matrix-multiplications)
-   - [The Adaptive Cutoff Filter](#the-adaptive-cutoff-filter)
-   - [Pass 2: Joining with SQLite (The Instant $O(1)$ Lookup)](#pass-2-joining-with-sqlite-the-instant-o1-lookup)
-   - [Temporal Clustering: Merging Adjacent Frames](#temporal-clustering-merging-adjacent-frames)
+   - [Phase 1: Intent & Entity Extraction](#phase-1-intent--entity-extraction-the-hard-coded-logic)
+   - [Phase 2: Semantic Encoding](#phase-2-semantic-encoding)
+   - [Phase 3: The Math Sprint](#phase-3-the-math-sprint-pass-1)
+   - [Phase 4: Adaptive Cutoff Filter](#phase-4-adaptive-cutoff-filter)
+   - [Phase 5: Resolution & Temporal Clustering](#phase-5-resolution--temporal-clustering-pass-2)
+   - [Phase 6: Delivery](#phase-6-delivery)
+   - [6.1 The Future of Intent Parsing (Moving Beyond Regex)](#61-the-future-of-intent-parsing-moving-beyond-regex)
 7. [Line-by-Line Code Breakdown (`drivesearch/search.py`)](#7-line-by-line-code-breakdown-drivesearchsearchpy)
 8. [From Search Hit to Instant Video Playback](#8-from-search-hit-to-instant-video-playback)
    - [How Thumbnails Load in 0.2 Milliseconds](#how-thumbnails-load-in-02-milliseconds)
@@ -372,53 +375,54 @@ flowchart TD
     end
 ```
 
-### Pass 1: The Fast Two-Stage Math Sprint
-In Pass 1, DriveSearch loops through all indexed videos:
-1. It opens `embeddings.npy` with `mmap_mode="r"`.
-2. It takes the query vector and multiplies it against all frame vectors using fast SIMD CPU instructions (`cosine()` function).
-3. If weather is requested (e.g. `"rain"`), it evaluates the weather hypothesis gate.
-4. **The YOLO-World Object Gate**: If the user asked for a physical object (e.g. `"pedestrian"` or `"car"`), it queries SQLite:
-   ```sql
-   SELECT ordinal FROM detections WHERE video_id = ? AND label = 'pedestrian'
-   ```
-   Any frame that **does not** physically contain a detected pedestrian has its score set to **`-Infinity`**.
-5. It keeps track of the highest score found anywhere in your library (`top`), which is now guaranteed to come from a frame that actually contains the requested subject!
+### Phase 1: Intent & Entity Extraction (The Hard-Coded Logic)
+Before any AI math happens, DriveSearch uses strict regular expressions and hard-coded rules to extract literal intent. This prevents "AI hallucination" where a semantic model might confuse the word "cars" for a road without cars.
+- **Label Extraction:** It scans for known physical YOLO-World objects (like `pedestrian`, `car`, `bicycle`) and handles aliases (e.g., mapping `"people"` to `"pedestrian"`).
+- **Weather Intent:** It uses strict regex (e.g., `r"rain(?:y|ing|fall)?"`) to detect weather. Crucially, it checks for negations (`"not raining"`) and object confusion (`"snow tires"` instead of snow).
+- **Light Intent:** It specifically checks for `"headlights"` or `"taillights"`.
+- **Simple Bypass:** If you *only* typed `"cars"`, it skips the math entirely and relies strictly on the object detector.
 
-> **Why this solves "pedestrian in rain"**: In the demo dataset, there are videos with rain, and videos with pedestrians, but no video has *both*. Because YOLO-World strictly masks out frames without pedestrians, the rain clips get set to `-Infinity`, and the search engine accurately returns **0 results** instead of showing empty rain streets!
+### Phase 2: Semantic Encoding
+Your text phrase is passed to the **Google SigLIP 2** AI model to be converted into a **768-dimensional vector**. 
+- If a specific weather condition was detected in Phase 1 (e.g., "rain"), DriveSearch actually injects highly-engineered, hard-coded prompt sentences (like `"a wet road on a rainy day"`) alongside competing alternative weather conditions to force the AI to clearly separate them.
 
-### The Adaptive Cutoff Filter
+### Phase 3: The Math Sprint (Pass 1)
+DriveSearch loops through every indexed video shard on disk:
+- **Zero-Copy Loading:** It opens `embeddings.npy` using `mmap_mode="r"`, reading directly from the OS cache without expensive RAM allocation.
+- **Matrix Multiplication:** It uses fast SIMD CPU instructions (`cosine()` function) to multiply your search phrase vector against all frame vectors in the video simultaneously.
+- **Evidence Grouping (The SQL Mask):** It queries SQLite for frames where YOLO-World actually saw the objects you requested. If you asked for a "pedestrian" and YOLO didn't see one, that frame's score is instantly overridden to **`-Infinity`**. It does the same for tracked vehicle encounters and headlights.
+
+### Phase 4: Adaptive Cutoff Filter
 Not all queries are equally easy. A broad query like `"car"` might have a top score of `0.22`, while a specific query like `"bicycle near red mailbox"` might have a top score of `0.12`.
+DriveSearch calculates an **adaptive cutoff**: `TopScore - 0.045`. 
+- Any video that never reaches this cutoff is immediately discarded, saving thousands of unnecessary database queries.
+- For simple queries (e.g., just `"cars"`), it sets the cutoff to `-1.0` to return all detected objects regardless of semantic score.
 
-DriveSearch uses an **adaptive cutoff**:
-$$\text{Cutoff} = \text{TopScore} - 0.045$$
+### Phase 5: Resolution & Temporal Clustering (Pass 2)
+For the winning videos that passed the cutoff, DriveSearch fetches the timestamp array from SQLite.
+- Because the arrays are perfectly aligned (`stamps[919]` is Row 919), there are **no slow SQL JOINS**. It is an instant `O(1)` memory lookup taking `< 0.0001 ms`.
+- **Temporal Clustering:** A red truck driving past spans several frames. A `merge()` function looks at contiguous high-scoring frames and clusters them into one single "Event." If the event involves a tracked vehicle, it uses `encounter_ranges()` to allow overlapping timestamps for distinct passing vehicles.
 
-Any video that never reaches this cutoff is immediately discarded. If you have 500 videos, Pass 1 quickly eliminates 480 of them without making a single database query!
+### Phase 6: Delivery
+The engine compiles the peak frame thumbnails, tracker IDs, and timestamps, sorts the global top 24 events, and returns them to the browser in under 75 milliseconds.
 
-### Pass 2: Joining with SQLite (The Instant $O(1)$ Lookup)
-Now, DriveSearch only visits the few videos that scored above the cutoff.
+---
 
-For each winning video:
-1. It asks SQLite: `"Give me all timestamps for video 1 ordered by ordinal."`
-2. SQLite returns a simple Python list:
-   ```python
-   stamps = [0, 1000000, 2000000, ..., 919014000, ...]
-   ```
-3. Because the list is ordered by ordinal:
-   - `stamps[0]` is frame 0.
-   - `stamps[1]` is frame 1.
-   - `stamps[919]` is frame 919!
+## 6.1. The Future of Intent Parsing (Moving Beyond Regex)
 
-There is **no database join**. It is an instant array lookup in Python memory taking less than **0.0001 milliseconds**!
+You might notice that **Phase 1** relies heavily on hard-coded regex phrases. While this can feel "brittle" compared to modern AI, it is a deliberate architectural trade-off. 
 
-### Temporal Clustering: Merging Adjacent Frames
-If a red truck drives past for 6 seconds at 1 frame per second, frames 10, 11, 12, 13, 14, and 15 will all score high.
+**Why use regex?**
+1. **The "Blindness" of Contrastive Models:** Models like SigLIP/CLIP are great at finding "vibes," but fail at logic and negation. If you ask SigLIP for `"A road without cars"`, it activates the "car" concept and returns frames filled with cars. The hard-coded parsing allows DriveSearch to rigidly enforce that a physical object exists via YOLO.
+2. **Sub-Millisecond Speed:** Regex rules execute in ~0.05ms. Asking an LLM to extract intent would take 200-800ms, destroying the goal of sub-75ms real-time keystroke searches.
+3. **Ambiguity Prevention:** Hard-coded masks prevent the AI from confusing physical descriptions (`"snow tires"`) with environmental requests (`"find footage of snow"`).
 
-You do not want 6 nearly identical search results cluttering your screen.
+**Proposed Improvements for the Future:**
+If we want to remove the brittle regex rules while keeping the system fast and local, here are three progressive architectural upgrades:
 
-DriveSearch’s `merge()` function looks at contiguous frames and merges them into one event:
-- **`start`**: Second 10.0
-- **`end`**: Second 15.0
-- **`time` (Peak)**: Second 12.0 (the frame where the truck was clearest and scored highest)
+1. **Zero-Shot Text Classification (Fastest & Easiest):** Instead of regex, use a tiny, lightning-fast text classifier model (e.g., distilled BERT) running locally via ONNX. It would categorize queries into buckets (`weather:rain`, `object:headlight`) in 5-15ms, handling typos naturally.
+2. **Local LLM Pre-Processing (Smartest):** Put a small local LLM (like Llama 3 8B or Phi-3) in the loop to extract a JSON intent structure (`objects`, `weather`, `lighting`, `negation`). It understands complex logic (`"cars passing by but not raining"`), but sacrifices real-time keystroke speed, likely requiring a traditional "Search" button.
+3. **Shift to a Multi-Modal LLM (The Ultimate Goal):** Abandon embeddings entirely and use a Vision-Language Model (VLM like LLaVA or a local GPT-4o equivalent). During indexing, the VLM generates rich textual captions for every frame. Search queries then run a fast semantic text search against the captions. This offers infinite flexibility but makes indexing significantly slower and more computationally expensive.
 
 ---
 
