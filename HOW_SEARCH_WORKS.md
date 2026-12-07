@@ -274,30 +274,102 @@ When you hit search, `drivesearch/search.py` executes a **Two-Pass Algorithm**:
 
 ```mermaid
 flowchart TD
-    Start["User Query: 'Pedestrian in rain'"] --> Parse["Query Parser: Extract Intent & Entities"]
-    Parse --> Embed["SigLIP 2: Encode Query to 768-dim Vector"]
-    Parse --> ObjectExtract["Object Extractor: labels = ['pedestrian']"]
-    Parse --> WeatherExtract["Weather Intent: condition = 'rain'"]
+    %% Styling
+    classDef user fill:#2d3748,stroke:#4a5568,color:#fff
+    classDef intent fill:#2c5282,stroke:#2b6cb0,color:#fff
+    classDef ai fill:#553c9a,stroke:#4c51bf,color:#fff
+    classDef pass1 fill:#744210,stroke:#6b46c1,color:#fff
+    classDef pass2 fill:#276749,stroke:#38a169,color:#fff
+    classDef ui fill:#975a16,stroke:#d69e2e,color:#fff
+    classDef data fill:#2f855a,stroke:#38a169,color:#fff
+    classDef edge fill:#702459,stroke:#97266d,color:#fff
 
-    subgraph Pass1 ["PASS 1: Two-Stage Hybrid Math Sprint"]
-        Embed --> MMapLoad["Open embeddings.npy via mmap (Zero Disk Copy)"]
-        MMapLoad --> SIMD["Matrix Multiply: 8,192 frames at a time in CPU"]
-        SIMD --> WeatherGate["Apply Weather Gating (Is scene raining?)"]
-        WeatherGate & ObjectExtract --> ObjectGate["YOLO-World Mask: Does frame contain 'pedestrian'?<br/>If NO, score = -Infinity!"]
-        ObjectGate --> TopScore["Calculate Global Top Score (Only from frames passing BOTH gates)"]
+    %% 1. Input Phase
+    Start(["User types query & limits"]):::user
+    
+    %% 2. Intent Parsing
+    subgraph IntentParsing ["Phase 1: Intent & Entity Extraction"]
+        Start --> LabelExtract["Extract Object Labels<br/>(LABELS + LABEL_ALIASES)"]:::intent
+        Start --> WeatherExtract["Extract Weather Intent & Alternatives<br/>(Check regex, negations, object confusion)"]:::intent
+        Start --> LightExtract["Extract Light Intent<br/>(Regex: headlights/taillights)"]:::intent
+        Start --> SimpleBypass{"Is Query Simple?<br/>(e.g., just 'cars' or 'headlights')"}:::edge
     end
 
-    TopScore --> CutoffCalc["Calculate Cutoff = TopScore - 0.045"]
-
-    subgraph Pass2 ["PASS 2: Resolve Timestamps (ONLY for Winners >= Cutoff)"]
-        CutoffCalc --> Filter{"Did Video score >= Cutoff?"}
-        Filter -- "No (or missing objects)" --> Skip["Skip Video completely (0 SQL timestamp queries!)"]
-        Filter -- "Yes (Both object & scene verified)" --> FetchStamps["Fetch Timestamps from SQLite for this video"]
-        FetchStamps --> MergeCluster["Merge adjacent matching frames into one event"]
-        MergeCluster --> FormatHit["Extract Peak Timestamp & Build Result URLs"]
+    %% 3. AI Encoding Phase
+    subgraph Encoding ["Phase 2: Semantic Encoding"]
+        WeatherExtract -- "If Weather Found" --> WeatherPrompt["Generate Batch Prompts:<br/>(Positive Condition + Alternative Conditions)"]:::ai
+        WeatherExtract -- "No Weather" --> RawPrompt["Use Raw User Query"]:::ai
+        
+        WeatherPrompt --> SigLIP["SigLIP 2 Model"]:::ai
+        RawPrompt --> SigLIP
+        
+        SigLIP --> EmbedVector[("Output: 768-Dimension<br/>Vectors")]:::ai
     end
 
-    FormatHit --> Output["Return Top 24 Verified Event Hits to Browser (32 ms)"]
+    %% 4. Pass 1: The Math Sprint
+    subgraph Pass1 ["Phase 3: The Math Sprint (Per Video Shard)"]
+        EmbedVector --> MmapLoad["mmap() load embeddings.npy"]:::pass1
+        MmapLoad --> SIMD["SIMD Matrix Multiplication<br/>(cosine similarity)"]:::pass1
+        
+        %% Weather Alternative Scoring
+        SIMD --> WeatherScore{"Was Weather Requested?"}:::pass1
+        WeatherScore -- "Yes" --> AltMask["Apply Weather Margin Mask:<br/>If competing alternative score > margin, set to -Infinity"]:::edge
+        WeatherScore -- "No" --> EvidenceGroup
+        AltMask --> EvidenceGroup
+        
+        %% Evidence Grouping & SQL Masking
+        EvidenceGroup{"Determine Evidence Group"}:::pass1
+        
+        LabelExtract -.->|Labels| SQL_Objects[("SQLite: detections table")]:::data
+        LightExtract -.->|Lamps| SQL_Lights[("SQLite: headlight_runs / taillight_pairs")]:::data
+        
+        EvidenceGroup -- "Raw Objects" --> GroupObjects["Mask: Keep frames with YOLO objects"]:::pass1
+        EvidenceGroup -- "Likely Vehicles" --> GroupLikely["Mask: Match unclassified headlights to objects (include_likely)"]:::edge
+        EvidenceGroup -- "Vehicle Encounters" --> GroupTracks["Mask: Keep frames belonging to tracked vehicle paths"]:::pass1
+        
+        SQL_Objects -.-> GroupObjects
+        SQL_Lights -.-> GroupTracks
+        SQL_Lights -.-> GroupLikely
+        
+        GroupObjects --> MaxScore["Track Highest Global Score per Group (tops[kind])"]:::pass1
+        GroupTracks --> MaxScore
+        GroupLikely --> MaxScore
+    end
+
+    %% 5. Cutoff Calculation
+    subgraph Cutoff ["Phase 4: Adaptive Cutoff"]
+        MaxScore --> CalcCutoff{"Calculate Dynamic Cutoff"}:::pass1
+        SimpleBypass -.->|"If simple query"| CalcCutoff
+        
+        CalcCutoff -- "Simple Query (e.g. 'cars')" --> HardCutoff["Set Cutoff = -1.0<br/>(Ignore Math, Rely purely on YOLO)"]:::edge
+        CalcCutoff -- "Semantic Query" --> MathCutoff["Set Cutoff = Highest Score - 0.045"]:::pass1
+        
+        HardCutoff --> Filter{Score >= Cutoff?}:::pass1
+        MathCutoff --> Filter
+        Filter -- "No" --> Discard["Discard segment/video"]:::pass1
+    end
+
+    %% 6. Pass 2: DB Lookup & Clustering
+    subgraph Pass2 ["Phase 5: Resolution & Temporal Clustering"]
+        Filter -- "Yes" --> FetchStamps[("SQLite: Fetch timestamps ordered by ordinal")]:::data
+        FetchStamps --> ArrayLookup["Instant Lookup:<br/>stamps[ordinal] = seconds"]:::pass2
+        
+        ArrayLookup --> EncounterCheck{"Is it a tracked encounter?"}:::pass2
+        EncounterCheck -- "No (Raw Objects)" --> MergeTime["merge(): Group contiguous frames<br/>Max gap threshold"]:::pass2
+        EncounterCheck -- "Yes (Tracked)" --> MergeEncounter["encounter_ranges(): Group by tracker ID<br/>Allow overlapping timestamps for distinct vehicles"]:::edge
+        
+        MergeTime --> PeakFrame["Select Event Thumbnail (Highest Score)"]:::pass2
+        MergeEncounter --> PeakFrame
+    end
+
+    %% 7. Delivery
+    subgraph Output ["Phase 6: Result Compilation & Delivery"]
+        PeakFrame --> BuildJSON["Compile Object Boxes, Tracker IDs, Timestamps"]:::ui
+        BuildJSON --> Sort["Sort globally by: (-score, filename, time)"]:::ui
+        Sort --> Browser["Browser Displays Top 24 Events"]:::ui
+        
+        Browser -- "User clicks" --> StreamVideo["HTTP 206 Byte-Range Video Stream"]:::data
+    end
 ```
 
 ### Pass 1: The Fast Two-Stage Math Sprint
