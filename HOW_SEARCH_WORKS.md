@@ -6,6 +6,16 @@ This document explains, in plain English and with concrete code examples, how Dr
 
 ## Table of Contents
 
+**Follow a search from start to finish**
+
+- [How footage becomes searchable](#how-footage-becomes-searchable)
+- [How DriveSearch parses a phrase](#how-drivesearch-parses-a-phrase)
+- [How a frame becomes a result](#how-a-frame-becomes-a-result)
+- [Worked snow search and browser thresholds](#worked-snow-search)
+- [Worked examples with different phrases](#worked-examples-with-different-phrases)
+
+**Implementation guide**
+
 1. [The Big Picture: The "Aha!" Moment](#1-the-big-picture-the-aha-moment)
 2. [Core Concepts Explained for Beginners](#2-core-concepts-explained-for-beginners)
    - [What is an Embedding Vector?](#what-is-an-embedding-vector)
@@ -20,7 +30,7 @@ This document explains, in plain English and with concrete code examples, how Dr
    - [How DriveSearch Searches Across Multiple Files](#how-drivesearch-searches-across-multiple-files)
    - [4 Huge Reasons Why DriveSearch Avoids Giant Monolithic Files](#4-huge-reasons-why-drivesearch-avoids-giant-monolithic-files)
 6. [The Two-Pass Search Algorithm Explained](#6-the-two-pass-search-algorithm-explained)
-   - [Pass 1: The Fast Math Sprint (Matrix Multiplications)](#pass-1-the-fast-math-sprint-matrix-multiplications)
+   - [Pass 1: The Fast Two-Stage Math Sprint](#pass-1-the-fast-two-stage-math-sprint)
    - [The Adaptive Cutoff Filter](#the-adaptive-cutoff-filter)
    - [Pass 2: Joining with SQLite (The Instant $O(1)$ Lookup)](#pass-2-joining-with-sqlite-the-instant-o1-lookup)
    - [Temporal Clustering: Merging Adjacent Frames](#temporal-clustering-merging-adjacent-frames)
@@ -30,6 +40,151 @@ This document explains, in plain English and with concrete code examples, how Dr
    - [How Video Seeks Instantly (HTTP 206 & Faststart MP4)](#how-video-seeks-instantly-http-206--faststart-mp4)
    - [Why Faststart MP4 Instead of WebM for Playback?](#why-faststart-mp4-instead-of-webm-for-playback)
 9. [Summary Cheat Sheet](#9-summary-cheat-sheet)
+
+---
+
+## How footage becomes searchable
+
+```mermaid
+flowchart TD
+    A["Video or camera Parquet"] --> B["Sample images and record their timestamps"]
+    B --> C["SigLIP 2 encodes the whole scene"]
+    B --> D["YOLO-World detects objects"]
+    B --> E["Save a JPEG preview"]
+    C --> F["One row per sample in embeddings.npy"]
+    D --> G["Object labels and boxes in SQLite"]
+    B --> H["Sample times in SQLite"]
+    F --> I["Frame ordinal links vector, boxes, time and preview"]
+    G --> I
+    H --> I
+    E --> I
+```
+
+In the snow recording below, ordinal `2` means the third sample. Row `2` of that recording’s embedding array describes the whole image. The object rows for ordinal `2` describe what the detector found inside it. The timestamp at that ordinal tells the player to seek to `1.000068` seconds, and `2.jpg` supplies the preview. Fog-mode indexing also tracks vehicle lights over time for queries such as `headlights`.
+
+These features can answer phrases nobody supplied during indexing. Typing a new scene description only requires encoding the text and comparing it with the saved image vectors. Filenames identify recordings for playback. They contribute nothing to a frame’s similarity score. [Indexing code](drivesearch/indexer.py)
+
+## How DriveSearch parses a phrase
+
+The same input goes through three independent checks. A phrase can trigger all three. For example, `cars with headlights in fog` asks for a car detection, tracked headlights and a foggy scene. The full phrase also tells the scene model what to rank highly.
+
+```mermaid
+flowchart TD
+    Q["Original search phrase"] --> W["Read weather words in context"]
+    Q --> O["Match known object terms, longest first"]
+    Q --> L["Look for headlight and taillight words"]
+    Q --> T["Keep the phrase for scene similarity"]
+    W --> W1["One weather condition, or none"]
+    W1 --> W2["If present, is it the whole request?"]
+    O --> O1["Set of required detector labels"]
+    L --> L1["Required light tracks, if any"]
+    W2 --> S["Choose scoring method and eligible frames"]
+    O1 --> S
+    L1 --> S
+    T --> S
+```
+
+| What the parser reads | How it decides | What that changes |
+|---|---|---|
+| Weather | Recognizes terms for clear, sunny, fog, snow and rain. It handles case, common variants and trailing punctuation. `Foggy?` is a standalone fog query. `cars in heavy snowfall` has snow plus other detail. | With weather filtering, both must pass the appropriate weather rule. The standalone query ranks by its strongest positive weather description. The detailed query ranks by similarity to the entire phrase. |
+| Objects | Matches whole words and supported plurals, longest term first. Once a term matches, its words are consumed **only in the object parser**. Aliases such as `people` and `vehicles` map to `pedestrian` and `car`. | On the Parquet review index, each requested label must have a stored box in the **same sampled frame** under default settings. A missing detection can hide a visually relevant frame. |
+| Vehicle lights | Recognizes terms such as `headlights`, `head lamps`, `taillights` and `rear lights`. | A light query needs the corresponding tracked evidence. With `car` and **Include likely vehicles** enabled, vehicle encounters can also qualify through tracked lights. Other requested object labels still apply. |
+| Other details | Wording such as `red`, `next to`, `crossing` or `at dusk` stays in the scene description. | SigLIP compares the phrase with a whole image. These words can change the ranking, but create no separate box-color test, distance calculation or motion test. |
+
+The weather parser reads surrounding words. In `snow tires` the noun `tires` suppresses the snow rule. In `sunny road with no rain` the nearby `no` suppresses the rain rule, leaving sunny as the condition. In `snow or rain` the weather alternatives send the whole phrase to direct similarity. Object parsing has its own rules for those same words, as the examples below show. [Weather parser](drivesearch/weather.py) · [Object and light parsing](drivesearch/search.py) · [Detector vocabulary](drivesearch/detector.py)
+
+## How a frame becomes a result
+
+```mermaid
+flowchart TD
+    A["Read phrase and browser settings"] --> B{"One weather condition and weather filtering enabled?"}
+    B -->|No| C["Score the text against each frame"]
+    B -->|Yes| D["Compare positive weather descriptions with competing descriptions"]
+    D --> E["Keep frames passing both the weather minimum and margin"]
+    E --> F["Apply requested object and light evidence"]
+    F --> G{"Any eligible weather frame in the library?"}
+    G -->|Yes| H["Rank weather matches"]
+    G -->|No| I{"Automatic with all thresholds blank?"}
+    I -->|Yes| J["Use direct phrase scores and label results as possible matches"]
+    I -->|No| K["Return zero weather matches"]
+    J --> M["Keep requested object and light evidence"]
+    C --> M
+    M --> N["Apply result cutoff"]
+    H --> N
+    N --> P["Group qualifying samples and pick each segment's best frame"]
+    P --> R["Sort segments by peak score and return the top results"]
+```
+
+The weather check has two parts. For each frame, take its highest cosine similarity to a positive description and its highest similarity to any competing description. Keep the frame only if **positive ≥ minimum weather score** and **positive − competitor ≥ weather margin**. A score of `0.15` can therefore pass for one image and fail for another. Cosine measures similarity in the model’s embedding space. It does not give a percentage chance of snow.
+
+**Automatic** is the browser default. A single eligible weather frame anywhere in the library keeps the search on the weather path. To explore a missing recording even when other recordings have weather hits, choose **Direct text similarity**. This scores the typed words without requiring a supported weather condition or a new reference description. Object and light requirements still apply. **Strict weather filtering** keeps the weather rule in force even when it yields zero matches. API requests that omit `mode` use the strict behavior.
+
+After selecting the scoring path, the usual cutoff is the best eligible score across the library for that evidence kind, minus `0.045`. A manual **Minimum result score** replaces this cutoff. For a simple light query, all qualifying tracked-light runs can appear by default. Ordinary frame hits merge when their ordinals are consecutive and the time gap is at most `1.75 / sampling FPS` seconds. Separate vehicle encounters can overlap in time. The best frame supplies the segment score, thumbnail and seek time. The browser normally receives up to 24 segments. [Scoring and segment assembly](drivesearch/search.py)
+
+## Worked snow search
+
+This run used the local CPU model, 11 indexed camera Parquets, 1,193 sampled frames and the browser’s **Automatic** defaults. The parser read `snow` as a standalone weather term with no object or light requirement. The six positive snow descriptions include both snow-covered roads and a highway with bare pavement and snow along the verges. Each frame competed against fog, rain, clear, sunny, overcast and graphics descriptions.
+
+**Why the recording used to disappear.** Repeating the calculation on the same saved embeddings with the five earlier snow descriptions reproduced the miss. At 1.000 s, the strongest old snow description scored 0.13429 and the closest competitor scored 0.13313. That lead of about 0.00116 was too small. Across the recording, zero of its 120 samples passed. Adding the roadside-snow description raised that frame’s positive score to 0.17368. The diagram shows what happened with the current descriptions and the same thresholds.
+
+```mermaid
+flowchart TD
+    A["1,193 sampled frames across 11 recordings"] --> B["395 meet the snow score minimum of 0.075"]
+    B --> C["88 also beat the closest competitor by at least 0.015"]
+    C --> D["86 meet the result cutoff of 0.12868"]
+    D --> E["6 contiguous segments, all in the same recording"]
+    E --> F["Top segment spans 0.500 to 36.524 s and peaks at 1.000 s"]
+```
+
+All six segments came from `LBVS2002_20260109_104824_LB984797_split-026_cam2.parquet`. Two frames in that file show why an apparently strong snow match can disappear.
+
+| Sample time | Best snow score | Best competing score | Lead | Outcome at defaults |
+|---|---:|---:|---:|---|
+| 1.000 s | 0.17368 | 0.13313 | 0.04055 | Passes both weather checks. Its snow score is the library peak, giving a result cutoff of 0.17368 − 0.045 = 0.12868. |
+| 49.524 s | 0.14987 | 0.13514 | 0.01473 | Clears the weather minimum and would clear the result cutoff. Its lead falls just below the required 0.015, so the weather rule removes it first. |
+
+**Try the near miss in the browser.** Search for `snow`, open **Search settings**, set only **Weather margin** to `0.014` and click **Apply and search**. On this index the result count rises from six to seven segments and the sample at 49.524 s appears. Lowering just **Minimum weather score** or **Minimum result score** leaves that frame outside the required margin. Entering any manual threshold disables Automatic’s fallback. **Restore defaults** clears the fields and reruns the query using the same index.
+
+For comparison, **Direct text similarity** with the fields blank produced 65 segments across nine recordings, ranked using the single word `snow`. Those counts and times describe this index snapshot. The extra segments are candidates to inspect, and the weather-prompt and direct-text scores come from different text inputs.
+
+## Worked examples with different phrases
+
+The following searches use the same Parquet index as the snow example. Counts are total segments before the browser display limit. The defaults are **Automatic**, blank thresholds and **Include likely vehicles** off.
+
+### `cars in heavy snowfall` combines an object with weather
+
+1. **Parse.** The object parser maps plural `cars` to `car`. The weather parser maps `snowfall` to `snow`. The additional words make this a detailed query.
+2. **Filter.** Each sampled frame needs both a stored car box and a passing snow score and margin. A snowy roadside with only a truck box cannot qualify. A car on a dry road with weak snow evidence also falls out.
+3. **Rank.** Among eligible frames, compare each image with `cars in heavy snowfall`. The detail `heavy` can change their order. There is no separate snowfall-intensity threshold.
+4. **Read the result.** Six segments qualified. The top segment in the snow recording ran from **40.024 to 41.524 s**, peaking at **41.024 s** with a phrase score of **0.12803**. The simpler `snow` query peaked at **1.000 s**. Changing the words changed both the eligibility test and which frame supplied the thumbnail.
+
+### `a police car next to a car` shows why the longest label wins
+
+1. **Parse.** The parser first consumes `police car`. In the remaining text, `a … next to a car`, it finds a separate `car`. The two required labels are therefore `police car` and `car`. Searching for just `police car` yields one required label.
+2. **Filter.** The index groups detections by recording and frame ordinal. A frame needs **both distinct labels**. A police-car box at second 10 and a car box at second 11 cannot satisfy the same-frame test.
+3. **Rank.** The text encoder still receives the complete phrase, including `next to`. DriveSearch never computes the distance between these two boxes for this query. The preview lets you check their positions.
+4. **Read the result.** `police car` returned four segments. Adding `next to a car` returned two, with the highest-scoring sample at **24.025 s** in the `split-041_cam2` recording.
+
+### `pedestrian in rain` shows exactly what Automatic relaxes
+
+`pedestrian` requires a stored pedestrian detection. `rain` activates the rain rule, and the detailed phrase supplies the ranking text. On this index, **zero** sampled frames had a pedestrian detection *and* passed the rain rule. **Strict weather filtering** therefore returned zero segments.
+
+In **Automatic**, the same query returned **four possible matches**. DriveSearch reused the full-phrase scores, kept the pedestrian requirement and applied the result cutoff. The highest-ranked sample was at **19.001 s** and had a stored pedestrian box. Its appearance among possible matches tells you to inspect the weather yourself. A frame showing only a wet road still cannot qualify.
+
+### `snow or rain`, `car or truck` and `road without cars` take different paths
+
+| Phrase | How the parser reads it | What a hit means |
+|---|---|---|
+| `snow or rain` | The weather parser recognizes alternatives on either side of `or` and selects direct similarity. No object labels are present. | The text encoder scores the whole phrase once. This returned 45 segments. For independently weather-filtered lists, run `snow` and `rain` as separate queries. |
+| `car or truck` | The object parser finds both `car` and `truck`. It collects labels without interpreting `or`. | The frame needs both labels together. This returned 46 segments. Separate searches are needed to include frames with just one of the two. |
+| `road without cars` | The object parser sees `cars` and requires a `car` box. The text encoder also sees `without`. | Even if the model associates the phrase with an empty road, frames without a car detection are ineligible on this index. The search has no object-exclusion operator. |
+| `sunny road with no rain` | The weather parser skips the locally negated `rain` and keeps `sunny`. | A frame must pass the sunny rule on the weather path. The whole phrase ranks survivors. There is no additional “rain absent” test. |
+
+### `oncoming headlights` and `empty winding road at dusk` use different evidence
+
+**Oncoming headlights.** `headlights` requests a track of vehicle lights. `oncoming` stays in the text used to rank the eligible images. There is no independent direction-of-travel check. This simple light query returned 59 segments on the fog-mode index. The top segment ran from **54.024 to 58.524 s**, with tracked headlight evidence at its peak. By comparison, `fog lights` triggers neither the fog weather rule nor the headlight-track requirement. The phrase is scored visually.
+
+**Empty winding road at dusk.** None of these words is a stored object label, a supported weather condition or a vehicle-light term. Every sampled frame can compete on its similarity to the full description. Applying the relative score cutoff and grouping adjacent samples produced **29 segments**, with the best frame at **29.000 s** in `split-039_cam2`. This is the general path for a new visual description. You can try it immediately with the existing embeddings. Whether the road is truly empty is something to check in the image.
 
 ---
 
@@ -270,34 +425,35 @@ Putting all embeddings into one giant file or one single database table is a com
 
 ## 6. The Two-Pass Search Algorithm Explained
 
-When you hit search, `drivesearch/search.py` executes a **Two-Pass Algorithm**:
+This diagram follows `pedestrian in rain` in **Strict weather filtering** mode. Pass 1 scores frames and applies the evidence requirements. Pass 2 looks up timestamps and builds the result segments.
 
 ```mermaid
 flowchart TD
-    Start["User Query: 'Pedestrian in rain'"] --> Parse["Query Parser: Extract Intent & Entities"]
-    Parse --> Embed["SigLIP 2: Encode Query to 768-dim Vector"]
-    Parse --> ObjectExtract["Object Extractor: labels = ['pedestrian']"]
-    Parse --> WeatherExtract["Weather Intent: condition = 'rain'"]
+    Start["Pedestrian in rain"] --> Parse["Read the phrase"]
+    Parse --> Embed["Encode the full phrase and the weather descriptions"]
+    Parse --> ObjectExtract["Require a pedestrian detection"]
+    Parse --> WeatherExtract["Select the rain rule"]
 
-    subgraph Pass1 ["PASS 1: Two-Stage Hybrid Math Sprint"]
-        Embed --> MMapLoad["Open embeddings.npy via mmap (Zero Disk Copy)"]
-        MMapLoad --> SIMD["Matrix Multiply: 8,192 frames at a time in CPU"]
-        SIMD --> WeatherGate["Apply Weather Gating (Is scene raining?)"]
-        WeatherGate & ObjectExtract --> ObjectGate["YOLO-World Mask: Does frame contain 'pedestrian'?<br/>If NO, score = -Infinity!"]
-        ObjectGate --> TopScore["Calculate Global Top Score (Only from frames passing BOTH gates)"]
+    subgraph Pass1 ["Pass 1. Score the sampled frames"]
+        Embed --> SIMD["Compare with stored image vectors in blocks of up to 8,192"]
+        SIMD --> WeatherGate["Apply the rain minimum and margin"]
+        WeatherExtract --> WeatherGate
+        WeatherGate --> ObjectGate["Keep phrase scores for frames with pedestrian boxes"]
+        ObjectExtract --> ObjectGate
+        ObjectGate --> TopScore["Find the highest eligible phrase score across recordings"]
     end
 
-    TopScore --> CutoffCalc["Calculate Cutoff = TopScore - 0.045"]
+    TopScore --> CutoffCalc["Set the default cutoff to peak minus 0.045"]
 
-    subgraph Pass2 ["PASS 2: Resolve Timestamps (ONLY for Winners >= Cutoff)"]
-        CutoffCalc --> Filter{"Did Video score >= Cutoff?"}
-        Filter -- "No (or missing objects)" --> Skip["Skip Video completely (0 SQL timestamp queries!)"]
-        Filter -- "Yes (Both object & scene verified)" --> FetchStamps["Fetch Timestamps from SQLite for this video"]
-        FetchStamps --> MergeCluster["Merge adjacent matching frames into one event"]
-        MergeCluster --> FormatHit["Extract Peak Timestamp & Build Result URLs"]
+    subgraph Pass2 ["Pass 2. Build the matching segments"]
+        CutoffCalc --> Filter{"Does this recording have a qualifying score?"}
+        Filter -->|No| Skip["Skip its timestamp lookup"]
+        Filter -->|Yes| FetchStamps["Read timestamps for this recording"]
+        FetchStamps --> MergeCluster["Group adjacent qualifying samples"]
+        MergeCluster --> FormatHit["Pick the best frame in each segment"]
     end
 
-    FormatHit --> Output["Return Top 24 Verified Event Hits to Browser (32 ms)"]
+    FormatHit --> Output["Return up to 24 matching segments to the browser"]
 ```
 
 ### Pass 1: The Fast Two-Stage Math Sprint
@@ -309,10 +465,10 @@ In Pass 1, DriveSearch loops through all indexed videos:
    ```sql
    SELECT ordinal FROM detections WHERE video_id = ? AND label = 'pedestrian'
    ```
-   Any frame that **does not** physically contain a detected pedestrian has its score set to **`-Infinity`**.
-5. It keeps track of the highest score found anywhere in your library (`top`), which is now guaranteed to come from a frame that actually contains the requested subject!
+   On the Parquet review index, a frame without a stored pedestrian detection gets a score of **`-Infinity`** and drops out.
+5. It tracks the highest eligible score across the library for each evidence kind. In this example, the peak must come from a frame with a stored pedestrian box that also passed the rain rule.
 
-> **Why this solves "pedestrian in rain"**: In the demo dataset, there are videos with rain, and videos with pedestrians, but no video has *both*. Because YOLO-World strictly masks out frames without pedestrians, the rain clips get set to `-Infinity`, and the search engine accurately returns **0 results** instead of showing empty rain streets!
+> If every frame with a pedestrian detection fails the rain rule, Strict returns **zero segments**. With default thresholds, Automatic can then offer possible matches among frames with pedestrian detections. See the [worked phrase examples](#worked-examples-with-different-phrases).
 
 ### The Adaptive Cutoff Filter
 Not all queries are equally easy. A broad query like `"car"` might have a top score of `0.22`, while a specific query like `"bicycle near red mailbox"` might have a top score of `0.12`.
@@ -320,7 +476,7 @@ Not all queries are equally easy. A broad query like `"car"` might have a top sc
 DriveSearch uses an **adaptive cutoff**:
 $$\text{Cutoff} = \text{TopScore} - 0.045$$
 
-Any video that never reaches this cutoff is immediately discarded. If you have 500 videos, Pass 1 quickly eliminates 480 of them without making a single database query!
+Any video whose peak stays below the cutoff can skip the timestamp lookup in Pass 2. A query with object requirements may already have read detections from SQLite in Pass 1.
 
 ### Pass 2: Joining with SQLite (The Instant $O(1)$ Lookup)
 Now, DriveSearch only visits the few videos that scored above the cutoff.
@@ -345,7 +501,7 @@ You do not want 6 nearly identical search results cluttering your screen.
 
 DriveSearch’s `merge()` function looks at contiguous frames and merges them into one event:
 - **`start`**: Second 10.0
-- **`end`**: Second 15.0
+- **`end`**: Second 16.0 (one sample interval after the last hit, capped at the end of the video)
 - **`time` (Peak)**: Second 12.0 (the frame where the truck was clearest and scored highest)
 
 ---
