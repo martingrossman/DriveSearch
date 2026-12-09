@@ -99,3 +99,21 @@ class SearchTest(unittest.TestCase):
         # Detector prompt classes saved as car.
         self.assertEqual(query_labels("oncoming car with headlights"), ["car"])
         self.assertEqual(query_labels("vehicles in fog"), ["car"])
+
+    def test_search_clip_only_flags(self):
+        from unittest.mock import Mock
+        from drivesearch.search import search
+        store = Mock()
+        store.rows.return_value = {}
+
+        result = search(store, None, "foggy car", clip_only=True)
+        self.assertTrue(result["clip_only"])
+
+        result_prefix = search(store, None, "clip: foggy car")
+        self.assertTrue(result_prefix["clip_only"])
+
+        result_siglip = search(store, None, "siglip: foggy car")
+        self.assertTrue(result_siglip["clip_only"])
+
+        result_std = search(store, None, "foggy car")
+        self.assertFalse(result_std["clip_only"])

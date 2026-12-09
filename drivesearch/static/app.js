@@ -235,8 +235,9 @@ function renderResults(data) {
   if (data.headlights_indexed === false) {
     showMessage("query-message", "To search tracked vehicle lights, open Manage index and index footage with Two passes for fog.");
   }
+  const modePrefix = data.clip_only ? "Pure CLIP · " : "";
   $("results-count").textContent = data.frames
-    ? data.results.length + " of " + (data.total_segments || 0) + " · " + data.search_ms.toFixed(1) + " ms scan"
+    ? modePrefix + data.results.length + " of " + (data.total_segments || 0) + " · " + data.search_ms.toFixed(1) + " ms scan"
     : "0 results";
   $("results-empty").hidden = Boolean(data.results.length);
   if (!data.results.length) {
@@ -319,6 +320,7 @@ async function doSearch() {
   try {
     const params = new URLSearchParams({q: query});
     if (!$("likely-option").hidden && $("include-likely").checked) params.set("include_likely", "true");
+    if ($("clip-only")?.checked) params.set("clip_only", "true");
     const data = await request("/api/search?" + params, {signal: controller.signal});
     if (searchRequest === controller) renderResults(data);
   } catch (error) {
@@ -332,10 +334,14 @@ async function doSearch() {
 }
 
 function updateLikelyOption() {
-  $("likely-option").hidden = !supportsHeadlights || !/\bcars?\b/i.test($("query").value);
+  $("likely-option").hidden = !supportsHeadlights || !/\bcars?\b/i.test($("query").value) || $("clip-only")?.checked;
 }
 $("query").addEventListener("input", updateLikelyOption);
 $("include-likely").addEventListener("change", doSearch);
+$("clip-only")?.addEventListener("change", () => {
+  updateLikelyOption();
+  doSearch();
+});
 
 function renderProgress(progress) {
   const active = progress.state === "running";

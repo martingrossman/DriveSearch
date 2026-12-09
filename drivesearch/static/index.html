@@ -31,7 +31,10 @@
         <input id="query" type="search" maxlength="400" placeholder="Fog on a highway, a dog, a red truck…" required>
         <button class="primary" type="submit" id="search-button">Search <span aria-hidden="true">↵</span></button>
       </form>
-      <label id="likely-option" hidden><input type="checkbox" id="include-likely"> Include likely vehicles from <span id="light-types">headlights</span></label>
+      <div class="search-options">
+        <label id="likely-option" hidden><input type="checkbox" id="include-likely"> Include likely vehicles from <span id="light-types">headlights</span></label>
+        <label id="clip-option" title="Search pure SigLIP 2 scene embeddings without YOLO object filters or weather prompt rewriting"><input type="checkbox" id="clip-only"> Pure CLIP / SigLIP</label>
+      </div>
       <div class="examples" aria-label="Example searches">
         <button type="button" class="chip">Foggy</button>
         <button type="button" class="chip">Clear</button>

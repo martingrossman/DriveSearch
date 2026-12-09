@@ -47,8 +47,10 @@ h1 { font-size: clamp(40px, 6.7vw, 83px); line-height: 1; letter-spacing: -.072e
 .primary:hover { background: #ddffb9; }
 .primary span { color: #3e5a36; }
 .examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
-#likely-option { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; color: var(--muted); font-size: 13px; }
-#include-likely { accent-color: var(--accent); }
+.search-options { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin-top: 12px; }
+#likely-option, #clip-option { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; user-select: none; }
+#likely-option:hover, #clip-option:hover { color: var(--text); }
+#include-likely, #clip-only { accent-color: var(--accent); cursor: pointer; }
 .box-chip.lamps { color: #ffda80; border-color: #88734e; }
 .box-chip.taillight { color: #ff9a9f; border-color: #925b63; }
 .chip, .subtle { border: 1px solid var(--line); background: #1b211e; border-radius: 7px; color: #c6d1c9; padding: 7px 10px; font-size: 12px; }

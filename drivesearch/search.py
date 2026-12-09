@@ -9,7 +9,7 @@ import numpy as np
 from .config import MODEL_KEY
 from .detector import LABELS, STORED_AS
 from .encounters import BODY, HEAD, TAIL
-from .weather import weather_intent, weather_prompts, weather_scores
+from .weather import REFERENCES, weather_intent, weather_prompts, weather_scores
 
 
 # Query words for classes the detector saves under another label, such as person -> pedestrian.
@@ -110,25 +110,41 @@ def encounter_ranges(members, scores, cutoff, required_lamps):
             yield first, last, best, kind, track, sources
 
 
-def search(store, encoder, query, limit=24, minimum=None, include_likely=False):
+def search(store, encoder, query, limit=24, minimum=None, include_likely=False, clip_only=False):
     started = time.perf_counter()
-    if not store.rows():
-        return {"results": [], "frames": 0, "encode_ms": 0, "search_ms": 0, "elapsed_ms": 0}
+    if query.lower().startswith(("clip:", "siglip:")):
+        clip_only = True
+        query = query.split(":", 1)[1].strip()
 
-    weather, standalone = weather_intent(query)
-    labels = query_labels(query)
-    headlights = bool(re.search(r"\bhead[ -]?(?:light|lamp)s?\b", query, re.I))
-    taillights = bool(re.search(r"\b(?:tail[ -]?(?:light|lamp)|rear[ -]light)s?\b", query, re.I))
-    lamps = headlights or taillights
-    requested_flags = (HEAD if headlights else 0) | (TAIL if taillights else 0)
-    likely = include_likely and "car" in labels
-    light_kind = "all" if (likely and not lamps) or (headlights and taillights) else "taillight" if taillights else "headlight"
-    # An explicit evidence-only request lists every eligible segment, sorted by cosine.
-    simple = re.fullmatch(r"\s*(?:(?:oncoming\s+)?head[ -]?(?:light|lamp)s?|tail[ -]?(?:light|lamp)s?|rear lights?|cars?)\s*[.!?]?\s*", query, re.I)
-    if weather:
-        embedding = encoder.text_batch(weather_prompts(weather, None if standalone else query))
+    if not store.rows():
+        return {"results": [], "frames": 0, "encode_ms": 0, "search_ms": 0, "elapsed_ms": 0, "clip_only": clip_only}
+
+    if clip_only:
+        weather, standalone = weather_intent(query)
+        labels = []
+        headlights = taillights = lamps = likely = False
+        requested_flags = 0
+        light_kind = "headlight"
+        simple = None
+        if weather:
+            embedding = encoder.text_batch(REFERENCES[weather])
+        else:
+            embedding = encoder.text(query)
     else:
-        embedding = encoder.text(query)
+        weather, standalone = weather_intent(query)
+        labels = query_labels(query)
+        headlights = bool(re.search(r"\bhead[ -]?(?:light|lamp)s?\b", query, re.I))
+        taillights = bool(re.search(r"\b(?:tail[ -]?(?:light|lamp)|rear[ -]light)s?\b", query, re.I))
+        lamps = headlights or taillights
+        requested_flags = (HEAD if headlights else 0) | (TAIL if taillights else 0)
+        likely = include_likely and "car" in labels
+        light_kind = "all" if (likely and not lamps) or (headlights and taillights) else "taillight" if taillights else "headlight"
+        # An explicit evidence-only request lists every eligible segment, sorted by cosine.
+        simple = re.fullmatch(r"\s*(?:(?:oncoming\s+)?head[ -]?(?:light|lamp)s?|tail[ -]?(?:light|lamp)s?|rear lights?|cars?)\s*[.!?]?\s*", query, re.I)
+        if weather:
+            embedding = encoder.text_batch(weather_prompts(weather, None if standalone else query))
+        else:
+            embedding = encoder.text(query)
     encoded = time.perf_counter()
     candidates = []
     frames_scanned = 0
@@ -147,7 +163,10 @@ def search(store, encoder, query, limit=24, minimum=None, include_likely=False):
             vectors = np.load(path, mmap_mode="r", allow_pickle=False)
             scores = cosine(vectors, embedding)
             if weather:
-                scores = weather_scores(scores, weather, standalone)
+                if clip_only:
+                    scores = scores.max(axis=1)
+                else:
+                    scores = weather_scores(scores, weather, standalone)
             members = None
             if likely and db.execute("SELECT 1 FROM vehicle_light_runs WHERE shard = ?", (row["shard"],)).fetchone():
                 members = db.execute("""
@@ -208,6 +227,7 @@ def search(store, encoder, query, limit=24, minimum=None, include_likely=False):
     return {
         "results": segments[:limit], "total_segments": len(segments),
         "frames": frames_scanned, "headlights_indexed": has_tracks,
+        "clip_only": clip_only,
         "encode_ms": round((encoded - started) * 1000, 2),
         "search_ms": round((finished - encoded) * 1000, 2),
         "elapsed_ms": round((finished - started) * 1000, 2),

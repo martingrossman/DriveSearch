@@ -41,6 +41,14 @@ class CrossSiteWriteTest(unittest.TestCase):
                                  headers={"Origin": "https://example.com"})
         self.assertEqual(answer.status_code, 403)
 
+    def test_search_accepts_clip_only_parameter(self):
+        store = Mock(review=False)
+        store.rows.return_value = {}
+        with TestClient(create_app(store, Mock(device="cpu")), base_url="http://127.0.0.1:8765") as client:
+            answer = client.get("/api/search", params={"q": "car", "clip_only": "true"})
+            self.assertEqual(answer.status_code, 200)
+            self.assertTrue(answer.json()["clip_only"])
+
 
 if __name__ == "__main__":
     unittest.main()
