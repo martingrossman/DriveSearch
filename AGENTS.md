@@ -7,3 +7,4 @@ DriveSearch is an offline semantic video search project supporting macOS (Apple 
 - Preserve the row order between SQLite timestamps, detections, Float16 NumPy arrays, and thumbnails. Use the existing cross-platform write lock (fcntl on POSIX, LockFileEx on Windows) and per-video shard publication when changing index storage.
 - Validate changes with `.venv/bin/python -m unittest discover -s tests -v` (or `.venv\Scripts\python.exe` on Windows) and use `python -m drivesearch verify --demo` for the real model and search path.
 - Keep demo source, author, license, and original download references in `scripts/video_sources.json` and `VIDEO_SOURCES.md`.
+- Use the GitHub API for repository file edits. Publish locally created commits with `git push` from the command line.
