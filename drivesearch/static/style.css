@@ -49,6 +49,14 @@ h1 { font-size: clamp(40px, 6.7vw, 83px); line-height: 1; letter-spacing: -.072e
 .examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
 #likely-option { display: inline-flex; align-items: center; gap: 6px; margin-top: 12px; color: var(--muted); font-size: 13px; }
 #include-likely { accent-color: var(--accent); }
+.search-settings { max-width: 890px; margin-top: 15px; color: var(--muted); font-size: 13px; }
+.search-settings summary { width: fit-content; color: var(--text); cursor: pointer; }
+.search-fields { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px; }
+.search-fields label { display: grid; gap: 5px; }
+.search-fields input, .search-fields select { padding: 7px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+.search-fields input { width: 10em; }
+.search-fields input:disabled { opacity: .45; }
+.search-settings p { margin: 10px 0; line-height: 1.5; }
 .box-chip.lamps { color: #ffda80; border-color: #88734e; }
 .box-chip.taillight { color: #ff9a9f; border-color: #925b63; }
 .chip, .subtle { border: 1px solid var(--line); background: #1b211e; border-radius: 7px; color: #c6d1c9; padding: 7px 10px; font-size: 12px; }

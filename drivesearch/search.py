@@ -9,7 +9,7 @@ import numpy as np
 from .config import MODEL_KEY
 from .detector import LABELS, STORED_AS
 from .encounters import BODY, HEAD, TAIL
-from .weather import weather_intent, weather_prompts, weather_scores
+from .weather import RULES, weather_intent, weather_prompts, weather_scores
 
 
 # Query words for classes the detector saves under another label, such as person -> pedestrian.
@@ -110,12 +110,20 @@ def encounter_ranges(members, scores, cutoff, required_lamps):
             yield first, last, best, kind, track, sources
 
 
-def search(store, encoder, query, limit=24, minimum=None, include_likely=False):
+def search(store, encoder, query, limit=24, minimum=None, include_likely=False, *,
+           mode="filtered", weather_minimum=None, weather_margin=None):
     started = time.perf_counter()
-    if not store.rows():
-        return {"results": [], "frames": 0, "encode_ms": 0, "search_ms": 0, "elapsed_ms": 0}
-
     weather, standalone = weather_intent(query)
+    rule = RULES.get(weather)
+    weather_defaults = {"condition": weather, "minimum": rule.minimum, "margin": rule.margin} if rule else None
+    use_weather = bool(weather and mode != "direct")
+    manual = any(value is not None for value in (minimum, weather_minimum, weather_margin))
+    allow_fallback = use_weather and mode == "auto" and not manual
+    ranking = "weather" if use_weather else "direct"
+    if not store.rows():
+        return {"results": [], "frames": 0, "encode_ms": 0, "search_ms": 0, "elapsed_ms": 0,
+                "ranking": ranking, "weather_defaults": weather_defaults}
+
     labels = query_labels(query)
     headlights = bool(re.search(r"\bhead[ -]?(?:light|lamp)s?\b", query, re.I))
     taillights = bool(re.search(r"\b(?:tail[ -]?(?:light|lamp)|rear[ -]light)s?\b", query, re.I))
@@ -125,14 +133,17 @@ def search(store, encoder, query, limit=24, minimum=None, include_likely=False):
     light_kind = "all" if (likely and not lamps) or (headlights and taillights) else "taillight" if taillights else "headlight"
     # An explicit evidence-only request lists every eligible segment, sorted by cosine.
     simple = re.fullmatch(r"\s*(?:(?:oncoming\s+)?head[ -]?(?:light|lamp)s?|tail[ -]?(?:light|lamp)s?|rear lights?|cars?)\s*[.!?]?\s*", query, re.I)
-    if weather:
-        embedding = encoder.text_batch(weather_prompts(weather, None if standalone else query))
+    # The tokenizer is case-sensitive. Weather chips and typed terms should
+    # produce the same direct ranking, including on an automatic fallback.
+    text_query = query.strip().rstrip(".!?").strip().casefold() if standalone else query
+    if use_weather:
+        embedding = encoder.text_batch(weather_prompts(weather, text_query if allow_fallback or not standalone else None))
     else:
-        embedding = encoder.text(query)
+        embedding = encoder.text(text_query)
     encoded = time.perf_counter()
     candidates = []
+    direct_candidates = []
     frames_scanned = 0
-    tops = {}
     segments = []
     with store.lock("assets", shared=True), store.connect() as db:
         has_tracks = None
@@ -146,8 +157,11 @@ def search(store, encoder, query, limit=24, minimum=None, include_likely=False):
             path = store.shards / row["shard"] / "embeddings.npy"
             vectors = np.load(path, mmap_mode="r", allow_pickle=False)
             scores = cosine(vectors, embedding)
-            if weather:
-                scores = weather_scores(scores, weather, standalone)
+            direct = scores[:, -1].copy() if allow_fallback else None
+            if use_weather:
+                # Standalone weather scores expect only reference columns.
+                references = scores[:, :-1] if standalone and allow_fallback else scores
+                scores = weather_scores(references, weather, standalone, weather_minimum, weather_margin)
             members = None
             if likely and db.execute("SELECT 1 FROM vehicle_light_runs WHERE shard = ?", (row["shard"],)).fetchone():
                 members = db.execute("""
@@ -165,16 +179,27 @@ def search(store, encoder, query, limit=24, minimum=None, include_likely=False):
                     groups = [(kind, matching & both) for kind, matching in groups]
             for kind, matching in groups:
                 eligible = scores
+                related = direct
                 if matching is not None:
                     if not matching:
                         continue
                     mask = np.zeros(len(scores), dtype=bool)
                     mask[list(matching)] = True
                     eligible = np.where(mask, scores, -np.inf)
+                    if direct is not None:
+                        related = np.where(mask, direct, -np.inf)
                 candidates.append((row, eligible, kind, members))
-                tops[kind] = max(tops.get(kind, -np.inf), float(eligible.max()))
+                if related is not None:
+                    direct_candidates.append((row, related, kind, members))
             frames_scanned += len(scores)
 
+        if direct_candidates and not any(np.isfinite(scores.max()) for _, scores, _, _ in candidates):
+            ranking = "fallback"
+            candidates = direct_candidates
+
+        tops = {}
+        for _, scores, kind, _ in candidates:
+            tops[kind] = max(tops.get(kind, -np.inf), float(scores.max()))
         for row, scores, kind, members in candidates:
             cutoff = minimum if minimum is not None else tops[kind] - .045
             if minimum is None and simple and kind != "objects":
@@ -208,6 +233,7 @@ def search(store, encoder, query, limit=24, minimum=None, include_likely=False):
     return {
         "results": segments[:limit], "total_segments": len(segments),
         "frames": frames_scanned, "headlights_indexed": has_tracks,
+        "ranking": ranking, "weather_defaults": weather_defaults,
         "encode_ms": round((encoded - started) * 1000, 2),
         "search_ms": round((finished - encoded) * 1000, 2),
         "elapsed_ms": round((finished - started) * 1000, 2),

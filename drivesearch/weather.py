@@ -150,12 +150,14 @@ def weather_prompts(condition, query=None):
     return positives + alternatives + ((query,) if query is not None else ())
 
 
-def weather_scores(scores, condition, standalone):
+def weather_scores(scores, condition, standalone, minimum=None, margin=None):
     positive_end = len(SEARCH_POSITIVES[condition])
     positive = scores[:, :positive_end].max(axis=1)
     alternatives = scores[:, positive_end:] if standalone else scores[:, positive_end:-1]
     competing = alternatives.max(axis=1)
     rule = RULES[condition]
     # Similarity floors reject weak evidence even when all alternatives score lower.
-    eligible = (positive >= rule.minimum) & (positive - competing >= rule.margin)
+    floor = rule.minimum if minimum is None else minimum
+    gap = rule.margin if margin is None else margin
+    eligible = (positive >= floor) & (positive - competing >= gap)
     return np.where(eligible, positive if standalone else scores[:, -1], -np.inf)

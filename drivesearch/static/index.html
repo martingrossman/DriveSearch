@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#111414">
   <title>DriveSearch</title>
-  <link rel="stylesheet" href="/static/style.css?v=2.3">
-  <script src="/static/app.js?v=2.6" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=2.4">
+  <script src="/static/app.js?v=2.7" defer></script>
 </head>
 <body>
   <header class="top">
@@ -42,6 +42,32 @@
         <button type="button" class="chip" id="taillight-example" hidden>Taillights</button>
         <button type="button" class="chip">A pedestrian crossing the street</button>
       </div>
+      <details class="search-settings" id="search-settings">
+        <summary>Search settings</summary>
+        <div class="search-fields">
+          <label>Matching mode
+            <select id="search-mode" form="search-form">
+              <option value="auto">Automatic</option>
+              <option value="filtered">Strict weather filtering</option>
+              <option value="direct">Direct text similarity</option>
+            </select>
+          </label>
+          <label>Minimum result score
+            <input id="minimum" form="search-form" type="number" min="-1" max="1" step="any" placeholder="Auto">
+          </label>
+          <label>Minimum weather score
+            <input id="weather_minimum" form="search-form" type="number" min="-1" max="1" step="any" placeholder="Auto">
+          </label>
+          <label>Weather margin
+            <input id="weather_margin" form="search-form" type="number" min="-2" max="2" step="any" placeholder="Auto">
+          </label>
+        </div>
+        <p>Lower scores include weaker matches. The weather margin is the lead over the closest competing condition.
+          Leave thresholds blank to use the defaults. In Automatic mode this also allows direct text matches when no frames pass the weather filter.</p>
+        <button type="submit" form="search-form" class="subtle">Apply and search</button>
+        <button type="button" class="subtle" id="reset-search">Restore defaults</button>
+      </details>
+      <p id="ranking-note" class="message" role="status" hidden></p>
       <p id="query-message" class="message" role="status" hidden></p>
     </section>
 

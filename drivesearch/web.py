@@ -213,12 +213,15 @@ def create_app(store=None, encoder=None):
     @app.get("/api/search")
     def query(request: Request, q: str = Query(min_length=1, max_length=400),
               limit: int = Query(default=24, ge=1, le=60), minimum: float | None = Query(default=None, ge=-1, le=1),
-              include_likely: bool = False):
+              include_likely: bool = False, mode: Literal["auto", "filtered", "direct"] = "filtered",
+              weather_minimum: float | None = Query(default=None, ge=-1, le=1),
+              weather_margin: float | None = Query(default=None, ge=-2, le=2)):
         if not q.strip():
             raise HTTPException(422, "Enter a search phrase.")
         state = request.app.state
         try:
-            return search(state.store, state.encoder, q.strip(), limit, minimum, include_likely=include_likely)
+            return search(state.store, state.encoder, q.strip(), limit, minimum, include_likely=include_likely,
+                          mode=mode, weather_minimum=weather_minimum, weather_margin=weather_margin)
         except Exception as exc:
             log.exception("Search failed")
             raise HTTPException(503, f"Search is temporarily unavailable. {exc}") from exc

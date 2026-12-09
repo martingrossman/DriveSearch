@@ -1,12 +1,59 @@
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
+from fastapi.testclient import TestClient
 
+from drivesearch.config import MODEL_KEY
 from drivesearch.search import cosine, merge
+from drivesearch.store import Store
+from drivesearch.web import create_app
 from drivesearch.weather import REFERENCES, RULES, SEARCH_POSITIVES, weather_intent, weather_prompts, weather_scores
 
 
 class SearchTest(unittest.TestCase):
+    def test_browser_search_modes_and_thresholds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = Store(Path(temp) / "index", Path(temp) / "videos")
+            shard = store.shards / "test"
+            shard.mkdir()
+            np.save(shard / "embeddings.npy", np.array([[.8, .6], [1., 0.]], dtype=np.float16))
+            store.publish({"path": "clip.mp4", "size": 1, "modified": 1, "fps": 1,
+                           "model": MODEL_KEY, "shard": "test", "duration": 2, "frame_count": 2,
+                           "vector_bytes": 8, "thumbnail_bytes": 0, "proxy_bytes": 0},
+                          [0, 1_000_000], [(0, "car", .9, .1, .2, .3, .4)])
+
+            # Weather and its rivals tie on both frames. Raw text favors the second
+            # frame, while only the first has a car.
+            encoder = Mock()
+            encoder.text.return_value = [1., 0.]
+            encoder.text_batch.side_effect = lambda prompts: [
+                [1., 0.] if text in ("snow", "cars in snow") else [0., 1.] for text in prompts
+            ]
+            with TestClient(create_app(store, encoder), base_url="http://127.0.0.1") as client:
+                def query(q="snow", **options):
+                    response = client.get("/api/search", params={"q": q, **options})
+                    response.raise_for_status()
+                    return response.json()
+
+                self.assertEqual(query()["results"], [])
+                for phrase, ordinal in (("snow", 1), ("Snow?", 1), ("cars in snow", 0)):
+                    result = query(phrase, mode="auto")
+                    self.assertEqual(result["ranking"], "fallback")
+                    self.assertEqual([hit["ordinal"] for hit in result["results"]], [ordinal])
+                self.assertEqual(query("Snow", mode="direct")["results"][0]["ordinal"], 1)
+                encoder.text.assert_called_with("snow")
+                self.assertEqual(query("cars in snow", mode="direct", minimum=.9)["results"], [])
+                self.assertEqual(query(mode="auto", minimum=0)["results"], [])
+                relaxed = query(mode="auto", weather_margin=0)
+                self.assertEqual(relaxed["ranking"], "weather")
+                self.assertEqual(relaxed["results"][0]["ordinal"], 0)
+                self.assertEqual(query(mode="auto", weather_margin=0, weather_minimum=.7)["results"], [])
+                response = client.get("/api/search", params={"q": "snow", "weather_margin": 2.01})
+                self.assertEqual(response.status_code, 422)
+
     def test_exact_cosine_uses_float32_and_accounts_for_quantization(self):
         vectors = np.array([[0.7, 0.1], [0.7, -0.1], [-0.3, 0.05], [0, 0]], dtype=np.float16)
         query = np.array([3, 4], dtype=np.float32)

@@ -232,6 +232,12 @@ function loadMatch(hit, button, play) {
 function renderResults(data) {
   const list = $("results");
   list.replaceChildren();
+  const defaults = data.weather_defaults;
+  $("weather_minimum").placeholder = defaults ? String(defaults.minimum) : "Auto";
+  $("weather_margin").placeholder = defaults ? String(defaults.margin) : "Auto";
+  showMessage("ranking-note", data.ranking === "fallback"
+    ? "Possible matches by direct text similarity. No frames passed the weather filter."
+    : "");
   if (data.headlights_indexed === false) {
     showMessage("query-message", "To search tracked vehicle lights, open Manage index and index footage with Two passes for fog.");
   }
@@ -243,7 +249,7 @@ function renderResults(data) {
     $("results-empty").textContent = data.frames ? "No segments matched this search." : "Index your videos to start searching.";
     $("empty-title").textContent = data.frames ? "No matching preview" : "No videos indexed yet";
     $("empty-note").textContent = data.frames
-      ? "Try a different search phrase."
+      ? "Open Search settings to adjust the thresholds or try direct text similarity."
       : "Add videos to the library to start searching.";
     $("now-playing").hidden = true;
     $("match-time").hidden = true;
@@ -308,7 +314,7 @@ function renderResults(data) {
 async function doSearch() {
   const query = $("query").value.trim();
   updateLikelyOption();
-  if (!query) return;
+  if (!query || !$("search-form").reportValidity()) return;
   autoSearch = false;
   searchRequest?.abort();
   const controller = new AbortController();
@@ -317,7 +323,11 @@ async function doSearch() {
   $("search-button").disabled = true;
   $("results-count").textContent = "Searching…";
   try {
-    const params = new URLSearchParams({q: query});
+    const params = new URLSearchParams({q: query, mode: $("search-mode").value});
+    for (const id of ["minimum", "weather_minimum", "weather_margin"]) {
+      const field = $(id);
+      if (!field.disabled && field.value !== "") params.set(id, field.value);
+    }
     if (!$("likely-option").hidden && $("include-likely").checked) params.set("include_likely", "true");
     const data = await request("/api/search?" + params, {signal: controller.signal});
     if (searchRequest === controller) renderResults(data);
@@ -336,6 +346,23 @@ function updateLikelyOption() {
 }
 $("query").addEventListener("input", updateLikelyOption);
 $("include-likely").addEventListener("change", doSearch);
+
+function updateWeatherFields() {
+  for (const id of ["weather_minimum", "weather_margin"]) {
+    $(id).disabled = $("search-mode").value === "direct";
+  }
+}
+$("search-mode").addEventListener("change", updateWeatherFields);
+$("query").addEventListener("input", () => {
+  $("weather_minimum").placeholder = $("weather_margin").placeholder = "Auto";
+});
+$("reset-search").addEventListener("click", () => {
+  $("search-mode").value = "auto";
+  for (const id of ["minimum", "weather_minimum", "weather_margin"]) $(id).value = "";
+  updateWeatherFields();
+  doSearch();
+});
+updateWeatherFields();
 
 function renderProgress(progress) {
   const active = progress.state === "running";
