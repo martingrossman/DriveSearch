@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from drivesearch.search import cosine, merge
-from drivesearch.weather import REFERENCES, RULES, weather_intent, weather_prompts, weather_scores
+from drivesearch.weather import REFERENCES, RULES, SEARCH_POSITIVES, weather_intent, weather_prompts, weather_scores
 
 
 class SearchTest(unittest.TestCase):
@@ -29,7 +29,7 @@ class SearchTest(unittest.TestCase):
         for condition, rule in RULES.items():
             with self.subTest(condition=condition):
                 references = weather_prompts(condition)
-                num_positives = len(REFERENCES[condition])
+                num_positives = len(SEARCH_POSITIVES[condition])
                 scores = np.full((4, len(references) + 1), -0.02, dtype=np.float32)
                 scores[:, 0] = [0.16, 0.17, rule.minimum - .01, 0.16]
                 scores[:, num_positives] = [0.10, 0.18, -0.07, 0.16 - rule.margin / 2]
@@ -40,6 +40,16 @@ class SearchTest(unittest.TestCase):
                 self.assertAlmostEqual(detailed[0], 0.12)
                 self.assertTrue(np.isneginf(standalone[1:]).all())
                 self.assertTrue(np.isneginf(detailed[1:]).all())
+
+    def test_snow_on_verges_qualifies_with_bare_pavement(self):
+        prompts = weather_prompts("snow")
+        # Rounded cosine scores from a roadside-snow frame. The older snow
+        # descriptions alone lose to the competing fog description.
+        scores = np.full((1, len(prompts)), .10, dtype=np.float32)
+        scores[0, 0] = .114
+        scores[0, prompts.index(REFERENCES["fog"][0])] = .122
+        scores[0, prompts.index("a winter highway with traffic on bare pavement and snow along the verges")] = .154
+        self.assertAlmostEqual(weather_scores(scores, "snow", standalone=True)[0], .154)
 
     def test_weather_intent_distinguishes_conditions_and_context(self):
         for query, expected in {

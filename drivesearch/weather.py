@@ -71,6 +71,14 @@ REFERENCES = {
 }
 
 
+# Roadside snow can coexist with clear skies or rain. Use this description as
+# positive search evidence without making it a veto for those other queries.
+SEARCH_POSITIVES = {
+    **REFERENCES,
+    "snow": REFERENCES["snow"] + ("a winter highway with traffic on bare pavement and snow along the verges",),
+}
+
+
 @dataclass(frozen=True)
 class WeatherRule:
     alternatives: tuple[str, ...]
@@ -137,13 +145,13 @@ def weather_intent(query):
 
 
 def weather_prompts(condition, query=None):
-    positives = REFERENCES[condition]
+    positives = SEARCH_POSITIVES[condition]
     alternatives = tuple(prompt for name in RULES[condition].alternatives for prompt in REFERENCES[name])
     return positives + alternatives + ((query,) if query is not None else ())
 
 
 def weather_scores(scores, condition, standalone):
-    positive_end = len(REFERENCES[condition])
+    positive_end = len(SEARCH_POSITIVES[condition])
     positive = scores[:, :positive_end].max(axis=1)
     alternatives = scores[:, positive_end:] if standalone else scores[:, positive_end:-1]
     competing = alternatives.max(axis=1)

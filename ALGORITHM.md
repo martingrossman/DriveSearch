@@ -633,7 +633,7 @@ clear       3 reference text   poor_daylight, fog, snow, rain, overcast,       0
                                water, graphics
 sunny       3 reference text   poor_daylight, snow, rain, water, graphics      0.100       0.015
 fog         4 reference text   sunny, clear, snow, rain, clear_night, graphics 0.105       0.025
-snow        5 reference text   fog, rain, clear, sunny, overcast, graphics     0.075       0.015
+snow        6 reference text   fog, rain, clear, sunny, overcast, graphics     0.075       0.015
 rain        5 reference text   fog, snow, clear, sunny, overcast, night,       0.105       0.025
                                graphics
 ========================================================================================================
