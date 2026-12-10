@@ -21,7 +21,7 @@ from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
-from .config import COMPARISON_REPORT, DEFAULT_FPS, MAX_FPS, MIN_FPS, MODEL, STATIC
+from .config import DEFAULT_FPS, MAX_FPS, MIN_FPS, MODEL, STATIC
 from .encoder import Encoder
 from .indexer import index_library
 from .search import search
@@ -141,7 +141,7 @@ def create_app(store=None, encoder=None):
 
     @app.get("/review/comparison")
     def detector_comparison(request: Request):
-        report = review_store(request).videos.parent / COMPARISON_REPORT
+        report = review_store(request).comparison_report
         if not report.is_file():
             raise HTTPException(404, "Run the compare-detector command to generate a report.")
         return FileResponse(report, media_type="text/html", headers={

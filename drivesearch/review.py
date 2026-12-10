@@ -7,7 +7,6 @@ import numpy as np
 
 from . import annotations
 from .camera_parquet import sampled_jpegs
-from .config import COMPARISON_REPORT
 from .detector import LABELS
 from .object_tracks import LABELS as TRACK_LABELS
 
@@ -43,7 +42,7 @@ def options(store):
             "objects": [row[0] for row in db.execute("SELECT DISTINCT label FROM detections ORDER BY label")],
             "track_labels": sorted(TRACK_LABELS),
             "prompts": {}, "annotation_history": True,
-            "comparison_available": (store.videos.parent / COMPARISON_REPORT).is_file(),
+            "comparison_available": store.comparison_report.is_file(),
             "scene_comparison_available": (store.videos.parent / "experiments" / "scene-comparison.html").is_file(),
             "boxes": counts[0], "reviewed": counts[1],
             "classes": sorted(set(LABELS) | {r[0] for r in db.execute(

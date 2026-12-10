@@ -66,7 +66,7 @@ else:
         except OSError:
             pass
 
-from .config import DATA, INDEX, VIDEOS, selected_source
+from .config import COMPARISON_REPORT, DATA, INDEX, VIDEOS, selected_source
 from .encounters import encounter_frames
 
 SCHEMA = """
@@ -155,6 +155,7 @@ class Store:
         self.progress = self.root / "progress.json"
         
         self.annotations = self.videos.parent / "annotations" / (self.videos.name + ".sqlite3")
+        self.comparison_report = (self.videos if self.single_file else self.videos.parent) / COMPARISON_REPORT
         
         self.shards.mkdir(parents=True, exist_ok=True)
         self.videos.mkdir(parents=True, exist_ok=True)
@@ -313,7 +314,7 @@ class Store:
         return [{"start_us": r["start_us"], "end_us": r["end_us"], "kind": r["kind"],
                  "points": [r["lx"], r["ly"], r["rx"], r["ry"]]} for r in rows]
 
-    def publish(self, row, timestamps, detections=None, headlights=None, review_scores=None, box_evidence=None):
+    def publish(self, row, timestamps, detections=None, headlights=None, *, box_evidence=None):
         keys = tuple(row)
         columns = ", ".join(keys)
         parameters = ", ".join("?" for _ in keys)

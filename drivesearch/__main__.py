@@ -239,7 +239,7 @@ def main():
     bench.add_argument("--reindex", action="store_true")
     bench.add_argument("--fps", type=float, default=DEFAULT_FPS)
     bench.add_argument("--detector-mode", choices=["single", "fog"], help="Detector to use with --reindex.")
-    comparison = commands.add_parser("compare-detector", help="Compare experimental crop classifications with saved Parquet box reviews.")
+    comparison = commands.add_parser("compare-detector", help="Compare experimental crop classifications with saved box reviews.")
     comparison.add_argument("--development-recording", action="append", default=[], metavar="PATH",
                             help="Report this recording separately from other recordings. Repeat for adjacent clips from the same drive.")
     comparison.add_argument("--include-pending", action="store_true", help="Also preview suggestions for unreviewed boxes.")

@@ -7,10 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-import numpy as np
 from fastapi.testclient import TestClient
 
-from drivesearch.review import PROMPTS
 from drivesearch.store import Store
 from drivesearch.web import create_app
 from test_review import camera
@@ -25,7 +23,7 @@ class ReviewDecisionTest(unittest.TestCase):
         inputs.mkdir()
         self.path = inputs / "rain.parquet"
         camera(self.path, "red")
-        self.store = Store(root / "index", inputs, review=True)
+        self.store = Store(root / "index", inputs)
         self.publish("first")
         self.client = TestClient(create_app(self.store, Mock(device="cpu")), base_url="http://127.0.0.1")
         self.client.__enter__()
@@ -37,8 +35,8 @@ class ReviewDecisionTest(unittest.TestCase):
         ordinal = len(stamps) - 1
         row = dict(path=self.path.name, size=stat.st_size, modified=stat.st_mtime_ns, fps=fps, duration=1,
                    model="test", shard=shard, frame_count=len(stamps), vector_bytes=0, thumbnail_bytes=0, proxy_bytes=0)
-        self.store.publish(row, stamps, [(ordinal, "bus", .8219, x, .2, .5, .6), (ordinal, "car", .3, .5, .6, .9, .8)],
-                           [], np.zeros((len(stamps), len(PROMPTS))))
+        self.store.publish(row, stamps, [(ordinal, "bus", .8219, x, .2, .5, .6),
+                                         (ordinal, "car", .3, .5, .6, .9, .8)])
 
     def page(self, **params):
         answer = self.client.get("/api/review/frames", params={"model": "yolo", **params})
@@ -118,7 +116,7 @@ class ReviewDecisionTest(unittest.TestCase):
 
         root, inputs = self.store.root, self.store.videos
         shutil.rmtree(root)  # Only the temporary model index. Keep sources and human annotations.
-        self.store = Store(root, inputs, review=True)
+        self.store = Store(root, inputs)
         from drivesearch.annotations import report as read_report
         empty = read_report(self.store)
         self.assertEqual((empty["saved"], empty["in_index"], empty["revisions"]), (1, 0, 3))
@@ -140,7 +138,7 @@ class ReviewDecisionTest(unittest.TestCase):
                        (self.path.name, stat.st_size, stat.st_mtime_ns, 575000, "bus", .1, .2, .5, .6,
                         .8219, "relabeled", "truck", 4, "2026-12-01T10:00:00Z"))
         for _ in range(2):
-            migrated = Store(legacy, self.path.parent, review=True)
+            migrated = Store(legacy, self.path.parent)
         with migrated.connect() as db:
             self.assertEqual(db.execute("SELECT revision FROM legacy_reader").fetchone()[0], 4)
             self.assertEqual(db.execute("SELECT corrected_label FROM review_decisions").fetchone()[0], "truck")

@@ -124,7 +124,7 @@ def index_video(store, encoder, path, key, fps, batch_size, signature, update, d
             "model": MODEL_KEY, "duration": max(media.duration, timestamps[-1] / 1e6),
             "shard": shard, "frame_count": len(timestamps), "vector_bytes": embedding.stat().st_size,
             "thumbnail_bytes": thumbnail_size, "proxy_bytes": proxy_bytes,
-        }, timestamps, detections, headlights, evidence)
+        }, timestamps, detections, headlights, box_evidence=evidence)
         return len(timestamps)
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)

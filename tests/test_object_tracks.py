@@ -4,14 +4,12 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
-import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from drivesearch.object_tracks import build_tracks
-from drivesearch.review import PROMPTS
 from drivesearch.store import Store
 from drivesearch.web import create_app
 
@@ -64,11 +62,11 @@ class ObjectTracksTest(unittest.TestCase):
             Image.new("RGB",(50,40)).save(out,"JPEG")
             pq.write_table(pa.table({"timestamp_secondsHi":[0]*4, "timestamp_seconds":[0,0,1,1],
                                      "timestamp_nanoseconds":[0,500000000,0,500000000], "data":[out.getvalue()]*4}),path)
-            store = Store(root/"index", inputs, review=True)
+            store = Store(root/"index", inputs)
             row = dict(path=path.name,size=path.stat().st_size,modified=path.stat().st_mtime_ns,fps=2.,
                        duration=2.,model="test",shard="original",frame_count=4,vector_bytes=0,thumbnail_bytes=0,proxy_bytes=0)
             boxes = [(i,l,.64,*xy) for i,l,*xy in (hit(0,"car",.22),hit(1,"car",.22),hit(3,"car",.22))]
-            store.publish(row,[0,500000,1000000,1500000],boxes,review_scores=np.zeros((4,len(PROMPTS))))
+            store.publish(row,[0,500000,1000000,1500000],boxes)
             with TestClient(create_app(store,Mock()),base_url="http://127.0.0.1") as client:
                 def query(**filters):
                     return client.get("/api/review/frames", params={"model":"tracks", **filters})
@@ -84,12 +82,13 @@ class ObjectTracksTest(unittest.TestCase):
                 self.assertEqual(query(label="truck").json()["total"],0)
                 self.assertEqual(client.get("/api/review/options").json()["reviewed"],0)
                 self.assertEqual(query(**dict(filters,track_run="stale")).status_code,409)
-                store = Store(root/"index", inputs, review=True)
+                store = Store(root/"index", inputs)
                 self.assertEqual(query(**filters).json()["total"],4)
-                # Simulate an older writer changing the input boxes in the same shard.
+                # Reopen an older index with changed detections and no stored tracking run.
                 with store.connect() as db:
-                    db.execute("DELETE FROM detections WHERE ordinal=0")
+                    db.execute("DELETE FROM object_track_runs WHERE video_id=?", (frame["video_id"],))
+                    db.execute("DELETE FROM detections WHERE video_id=? AND ordinal=0", (frame["video_id"],))
                 self.assertEqual(query().json()["total"],0)
-                Store(root/"index", inputs, review=True)
+                Store(root/"index", inputs)
                 self.assertEqual(query(**filters).status_code,409)
                 self.assertEqual(query(track_source="estimated").json()["total"],0)
