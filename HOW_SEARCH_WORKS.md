@@ -20,7 +20,7 @@ DriveSearch finds moments in local footage from phrases such as `foggy road with
 3. In **Manage index**, choose **Frames per second** and **Object detection**, then click **Index footage**. The browser starts at 1 FPS for a fresh library and accepts 0.1–10 FPS. **Single pass** indexes scene embeddings and object boxes. **Two passes for fog** adds contrast-enhanced detection, box verification, and headlight and taillight tracking.
 4. Type a description and click **Search**. Choose a result to open the recording at the time shown on its preview.
 
-The browser currently displays `data/prq/` in **Index source** for every library. Use the source command to check which path the next start or CLI run will use. If you have selected a single file or the previous Parquet collection, `source --videos` switches back to the mixed library. Restart the browser server after a source change.
+In **Manage index**, **Index source** shows the directory or single recording the running server is using. The source command prints the saved selection for the next CLI run or server start. If you have selected a single file or the previous Parquet collection, `source --videos` switches back to the mixed library. Restart the browser server after a source change.
 
 ```sh
 .venv/bin/python -m drivesearch source

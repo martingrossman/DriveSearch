@@ -66,7 +66,7 @@ else:
         except OSError:
             pass
 
-from .config import COMPARISON_REPORT, DATA, INDEX, VIDEOS, selected_source
+from .config import COMPARISON_REPORT, DATA, INDEX, SCENE_COMPARISON_REPORT, VIDEOS, selected_source
 from .encounters import encounter_frames
 
 SCHEMA = """
@@ -155,7 +155,9 @@ class Store:
         self.progress = self.root / "progress.json"
         
         self.annotations = self.videos.parent / "annotations" / (self.videos.name + ".sqlite3")
-        self.comparison_report = (self.videos if self.single_file else self.videos.parent) / COMPARISON_REPORT
+        report_root = self.videos if self.single_file else self.videos.parent
+        self.comparison_report = report_root / COMPARISON_REPORT
+        self.scene_comparison_report = report_root / SCENE_COMPARISON_REPORT
         
         self.shards.mkdir(parents=True, exist_ok=True)
         self.videos.mkdir(parents=True, exist_ok=True)

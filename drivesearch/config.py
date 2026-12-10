@@ -10,6 +10,7 @@ DATA = Path(os.environ.get("DRIVESEARCH_DATA", ROOT / "data")).expanduser().reso
 VIDEOS = DATA / "videos"
 MODEL_DIR = DATA / "model"
 COMPARISON_REPORT = Path("experiments") / "detector-comparison.html"
+SCENE_COMPARISON_REPORT = Path("experiments") / "scene-comparison.html"
 INDEX = DATA / "index"
 MODEL = "google/siglip2-base-patch16-224"
 REVISION = "75de2d5"

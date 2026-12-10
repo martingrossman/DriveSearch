@@ -21,7 +21,7 @@ from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
-from .config import DEFAULT_FPS, MAX_FPS, MIN_FPS, MODEL, STATIC
+from .config import DEFAULT_FPS, MAX_FPS, MIN_FPS, MODEL, ROOT, STATIC
 from .encoder import Encoder
 from .indexer import index_library
 from .search import search
@@ -133,7 +133,7 @@ def create_app(store=None, encoder=None):
 
     @app.get("/review/scene-comparison")
     def scene_comparison(request: Request):
-        report = review_store(request).videos.parent / "experiments" / "scene-comparison.html"
+        report = review_store(request).scene_comparison_report
         if not report.is_file():
             raise HTTPException(404, "Run compare-scenes to generate the scene comparison.")
         return FileResponse(report, media_type="text/html", headers={"Cache-Control": "no-store",
@@ -206,8 +206,13 @@ def create_app(store=None, encoder=None):
     def status(request: Request):
         state = request.app.state
         store = state.store
+        source = store.single_file or store.videos
+        if source.is_relative_to(ROOT):
+            source = source.relative_to(ROOT)
+        source_name = source.as_posix()
         return {
             "stats": store.stats(), "progress": store.read_progress(),
+            "index_source": source_name if store.single_file else source_name.rstrip("/") + "/",
             "source_file": store.single_file.relative_to(store.videos).as_posix() if store.single_file else None,
             "device": state.encoder.device, "model": MODEL, "default_fps": DEFAULT_FPS,
             "review_collection": True,

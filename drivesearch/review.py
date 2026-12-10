@@ -43,7 +43,7 @@ def options(store):
             "track_labels": sorted(TRACK_LABELS),
             "prompts": {}, "annotation_history": True,
             "comparison_available": store.comparison_report.is_file(),
-            "scene_comparison_available": (store.videos.parent / "experiments" / "scene-comparison.html").is_file(),
+            "scene_comparison_available": store.scene_comparison_report.is_file(),
             "boxes": counts[0], "reviewed": counts[1],
             "classes": sorted(set(LABELS) | {r[0] for r in db.execute(
                 "SELECT DISTINCT corrected_label FROM review_decisions WHERE corrected_label IS NOT NULL")}),
