@@ -50,17 +50,17 @@ flowchart TD
     A["Video or camera Parquet"] --> B["Sample images and record their timestamps"]
     B --> C["SigLIP 2 encodes the whole scene"]
     B --> D["YOLO-World detects objects"]
-    B --> E["Save a JPEG preview"]
+    B --> E["Save a JPEG preview (or map to Parquet offset)"]
     C --> F["One row per sample in embeddings.npy"]
-    D --> G["Object labels and boxes in SQLite"]
-    B --> H["Sample times in SQLite"]
+    D --> G["Object labels and boxes in unified SQLite"]
+    B --> H["Sample times in unified SQLite"]
     F --> I["Frame ordinal links vector, boxes, time and preview"]
     G --> I
     H --> I
     E --> I
 ```
 
-In the snow recording below, ordinal `2` means the third sample. Row `2` of that recording’s embedding array describes the whole image. The object rows for ordinal `2` describe what the detector found inside it. The timestamp at that ordinal tells the player to seek to `1.000068` seconds, and `2.jpg` supplies the preview. Fog-mode indexing also tracks vehicle lights over time for queries such as `headlights`.
+In the snow recording below, ordinal `2` means the third sample. Row `2` of that recording’s embedding array describes the whole image. The object rows for ordinal `2` describe what the detector found inside it. The timestamp at that ordinal tells the player to seek to `1.000068` seconds, and the preview is either loaded from `2.jpg` or dynamically streamed from a Parquet payload. Fog-mode indexing also tracks vehicle lights over time for queries such as `headlights`.
 
 These features can answer phrases nobody supplied during indexing. Typing a new scene description only requires encoding the text and comparing it with the saved image vectors. Filenames identify recordings for playback. They contribute nothing to a frame’s similarity score. [Indexing code](drivesearch/indexer.py)
 
@@ -87,7 +87,7 @@ flowchart TD
 | What the parser reads | How it decides | What that changes |
 |---|---|---|
 | Weather | Recognizes terms for clear, sunny, fog, snow and rain. It handles case, common variants and trailing punctuation. `Foggy?` is a standalone fog query. `cars in heavy snowfall` has snow plus other detail. | With weather filtering, both must pass the appropriate weather rule. The standalone query ranks by its strongest positive weather description. The detailed query ranks by similarity to the entire phrase. |
-| Objects | Matches whole words and supported plurals, longest term first. Once a term matches, its words are consumed **only in the object parser**. Aliases such as `people` and `vehicles` map to `pedestrian` and `car`. | On the Parquet review index, each requested label must have a stored box in the **same sampled frame** under default settings. A missing detection can hide a visually relevant frame. |
+| Objects | Matches whole words and supported plurals, longest term first. Once a term matches, its words are consumed **only in the object parser**. Aliases such as `people` and `vehicles` map to `pedestrian` and `car`. | A frame must have a stored box for each requested label under default settings. A missing detection can hide a visually relevant frame. |
 | Vehicle lights | Recognizes terms such as `headlights`, `head lamps`, `taillights` and `rear lights`. | A light query needs the corresponding tracked evidence. With `car` and **Include likely vehicles** enabled, vehicle encounters can also qualify through tracked lights. Other requested object labels still apply. |
 | Other details | Wording such as `red`, `next to`, `crossing` or `at dusk` stays in the scene description. | SigLIP compares the phrase with a whole image. These words can change the ranking, but create no separate box-color test, distance calculation or motion test. |
 
@@ -563,17 +563,18 @@ Here is the exact code from `drivesearch/search.py`, explained line-by-line:
 
 Once the search returns these URLs to your browser, how does playback happen?
 
-### How Thumbnails Load in 0.2 Milliseconds
+### How Thumbnails Load in 0.2 Milliseconds (or via PyArrow for Parquets)
 Your browser receives HTML containing:
 ```html
 <img src="/media/1/c9962a9bcc9b45be947f2d30086c2d91/frame/919">
 ```
 When your browser requests that URL, FastAPI’s `MediaResponse` handler (`drivesearch/web.py`) does **zero search and zero database joins**:
 1. It reads `shard = "c9962a9b..."` and `ordinal = 919` from the URL.
-2. It looks at the disk folder:
+2. If the video is an MP4, it looks at the disk folder for the extracted thumbnail:
    `data/index/shards/c9962a9bcc9b45be947f2d30086c2d91/919.jpg`
-3. It sends that JPEG file directly to your browser.
-Total time: **$\approx 0.2\text{ milliseconds}$**!
+3. If the video is a Parquet file, it queries SQLite for the exact microsecond timestamp of frame `919` and uses PyArrow to stream the raw JPEG bytes directly from the Parquet container.
+4. It sends that JPEG payload directly to your browser.
+Total time: **$\approx 0.2\text{ milliseconds}$** (or slightly longer for PyArrow streaming)!
 
 ### How Video Seeks Instantly (HTTP 206 & Faststart MP4)
 When you click on the search result card, JavaScript runs:

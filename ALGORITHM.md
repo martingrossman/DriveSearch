@@ -20,6 +20,7 @@ This document serves as the master technical specification for DriveSearch. It i
   - [5. Component Interaction Flowchart](#5-component-interaction-flowchart)
   - [6. On-Disk Directory Layout & Data Artifacts](#6-on-disk-directory-layout--data-artifacts)
     - [6.1 Relational-to-Binary Mapping: How Embeddings are Linked to SQLite](#61-relational-to-binary-mapping-how-embeddings-are-linked-to-sqlite)
+    - [6.2 Unified Architecture & Dynamic Parquet Extraction](#62-unified-architecture--dynamic-parquet-extraction)
 - [Part C: In-Depth Algorithmic & Mathematical Specifications](#part-c-in-depth-algorithmic--mathematical-specifications)
   - [7. Model Foundations: Google SigLIP 2 vs. Standard CLIP](#7-model-foundations-google-siglip-2-vs-standard-clip)
   - [8. Algorithm 1: Video Container Decoding & Deterministic Sampling](#8-algorithm-1-video-container-decoding--deterministic-sampling)
@@ -85,7 +86,7 @@ flowchart LR
     G --> H["8. Instant Playback via HTTP 206"]
 ```
 
-1. **Ingestion**: The user places raw video files (`.mp4`, `.webm`, `.mov`, `.mkv`) into `data/videos/`. Subdirectories are fully supported.
+1. **Ingestion**: The user places raw media files (`.mp4`, `.webm`, `.mov`, `.mkv`, `.parquet`) into `data/videos/`. Subdirectories are fully supported.
 2. **Discovery & Change Detection**: DriveSearch inspects container size, modification timestamp, requested FPS, and model revision. Files already indexed with identical signatures are skipped in milliseconds.
 3. **Frame Extraction & Embedding**: PyAV decodes the container sequentially. The system selects the exact frame at each sampling boundary (default 1 frame per second), corrects aspect ratio/rotation, saves a 384px thumbnail, and passes batched frames through Google SigLIP 2 on GPU.
 4. **Quantization & Storage**: 768-dimensional visual vectors are normalized in Float32, cast to Float16, and serialized to `embeddings.npy` (1,536 bytes/frame).
@@ -143,10 +144,10 @@ flowchart TD
         Srch["Vector Search & Masking (search.py)"]
     end
 
-    subgraph StorageLayout ["Persistence Layer"]
-        DB[("metadata.sqlite3 (WAL)<br/>• videos, frames, detections")]
-        Shards["data/index/shards/<UUID>/<br/>• embeddings.npy (FP16)<br/>• *.jpg (384px thumbs)<br/>• playback.mp4 (H.264 proxy)"]
-        Videos["data/videos/"]
+    subgraph StorageLayout ["Persistence Layer (Unified)"]
+        DB[("metadata.sqlite3 (WAL)<br/>• videos, frames, detections<br/>• annotations")]
+        Shards["data/index/shards/<UUID>/<br/>• embeddings.npy (FP16)<br/>• *.jpg (384px thumbs for MP4)<br/>• playback.mp4 (H.264 proxy)"]
+        Videos["data/videos/ (MP4, WebM, Parquet)"]
         ModelWeights["data/model/<br/>• SigLIP 2 Base<br/>• YOLO-World v2"]
     end
 
@@ -330,14 +331,21 @@ for row in db.execute("SELECT * FROM videos WHERE model = ?", (MODEL_KEY,)):
 ```
 
 ##### C. Media Serving Phase (`drivesearch/web.py` &rarr; `MediaResponse`)
-When the browser requests a thumbnail at `/media/1/c9962a9b.../frame/919`:
+When the browser requests a frame at `/media/1/c9962a9b.../frame/919`:
 ```python
 # 1. Verify that video_id 1 owns shard c9962a9b... in SQLite
 row = store.video(video_id=1, shard=shard)
 if row:
-    # 2. O(1) filesystem lookup directly using ordinal 919:
-    path = store.shards / shard / f"{ordinal}.jpg"  # -> data/index/shards/.../919.jpg
-    return FileResponse(path, media_type="image/jpeg")
+    source_path = store.source(row)
+    if source_path.suffix.lower() == ".parquet":
+        # 2a. Dynamic Extraction for Parquets (Zero Disk Overhead)
+        stamp = db.execute("SELECT timestamp_us FROM frames WHERE video_id=? AND ordinal=?", (1, 919)).fetchone()
+        payload = extract_from_parquet_via_pyarrow(source_path, stamp)
+        return Response(content=payload, media_type="image/jpeg")
+    else:
+        # 2b. O(1) filesystem lookup directly using ordinal 919 for standard videos:
+        path = store.shards / shard / f"{ordinal}.jpg"  # -> data/index/shards/.../919.jpg
+        return FileResponse(path, media_type="image/jpeg")
 ```
 
 #### 5. Architectural Trade-Off Analysis
@@ -357,6 +365,16 @@ Crash Recovery             Vulnerable: Corrupted blob pages can     Isolated: Sh
                            compromise the entire database file.     Interrupted runs prune only unlinked folders.
 ========================================================================================================
 ```
+
+### 6.2 Unified Architecture & Dynamic Parquet Extraction
+
+DriveSearch employs a **Unified Lightweight Architecture** across all media formats (MP4, WebM, Parquet). Regardless of the container format, metadata is stored in a single unified `metadata.sqlite3` index without relying on heavy BLOB storage. 
+
+For high-resolution dashcam archives packaged as Apache Parquet files (`.parquet`):
+1. **Zero Thumbnail Disk Bloat**: The indexer skips generating downscaled `.jpg` thumbnails for Parquet sources.
+2. **Dynamic Streaming via PyArrow**: When the frontend requests a specific frame, the backend performs a microsecond timestamp lookup in SQLite and streams the raw JPEG payload directly out of the Parquet container using `pyarrow`. 
+
+This guarantees full-resolution image serving for rigorous manual annotation while maintaining an extremely compact disk footprint.
 
 ---
 

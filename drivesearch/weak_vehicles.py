@@ -91,18 +91,29 @@ def update_recording(store, row, detector, batch_size, update):
                 strong[ordinal].append(dict(label=label, box=coords))
         pairs = db.execute("SELECT start_us,end_us,kind,lx,ly,rx,ry FROM vehicle_lamps WHERE shard=?", (shard,)).fetchall()
     proposals = []
-    batch_size = min(4, batch_size)
     detector._load()
-    for start in range(0, len(stamps), batch_size):
-        stop = min(start+batch_size, len(stamps))
-        with store.connect() as db:
-            rows = db.execute("SELECT ordinal,jpeg FROM review_images WHERE video_id=? AND ordinal>=? AND ordinal<? "
-                              "ORDER BY ordinal", (video, start, stop)).fetchall()
-        if [r[0] for r in rows] != list(range(start, stop)):
-            raise ValueError("Missing camera sample during vehicle candidate review.")
-        images = [detector._enhance(Image.open(BytesIO(r[1])).convert("RGB")) for r in rows]
+    
+    from .media import frames, probe
+    path = store.videos / row["path"]
+    media = probe(path)
+    
+    images = []
+    ordinals = []
+    ordinal = 0
+    for stamp, image in frames(path, media, row["fps"]):
+        images.append(detector._enhance(image))
+        ordinals.append(ordinal)
+        ordinal += 1
+        if len(images) == min(4, batch_size):
+            proposals.extend(detector._predict(images, 1280, LOW))
+            update(ordinals[-1]+1, len(stamps))
+            images.clear()
+            ordinals.clear()
+            
+    if images:
         proposals.extend(detector._predict(images, 1280, LOW))
-        update(stop, len(stamps))
+        update(ordinals[-1]+1, len(stamps))
+
     with store.lock("assets"), store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         if not db.execute("SELECT 1 FROM object_track_runs WHERE video_id=? AND shard=?", (video, shard)).fetchone() or not store.source(row):

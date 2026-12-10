@@ -29,32 +29,25 @@ QUERIES = ("sun", "a road lit by direct sunlight", "oncoming headlights glowing 
 
 def samples(per_recording, development):
     """Select evenly spaced sample ordinals and share each original image across models."""
-    for root in (INDEX / "prq-review", INDEX):
-        path = root / "metadata.sqlite3"
-        if not path.is_file():
-            continue
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            db.execute("BEGIN")
-            for video, name, size, fps in db.execute("SELECT id,path,frame_count,fps FROM videos ORDER BY path"):
-                if not size:
-                    continue
-                count = min(size, per_recording)
-                ordinals = {int((j+.5)*size/count) for j in range(count)}
-                if root == INDEX:
-                    source = VIDEOS / name
-                    if not name.startswith("demo/") or not source.is_file():
-                        continue
-                    pictures = ((i,t,im) for i,(t,im) in enumerate(frames(source, probe(source), fps, max_video_side=4096))
-                                if i in ordinals)
-                else:
-                    rows = db.execute("SELECT ordinal,timestamp_us,jpeg FROM review_images JOIN frames USING(video_id,ordinal) "
-                                      "WHERE video_id=? AND ordinal IN (" + ",".join("?" for _ in ordinals) +
-                                      ") ORDER BY ordinal", (video,*sorted(ordinals)))
-                    pictures = ((i,t,Image.open(BytesIO(blob)).convert("RGB")) for i,t,blob in rows)
-                for ordinal,stamp,image in pictures:
-                    yield name, stamp, image, name in development
-                    if ordinal == max(ordinals):
-                        break
+    path = INDEX / "metadata.sqlite3"
+    if not path.is_file():
+        return
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        for video, name, size, fps in db.execute("SELECT id,path,frame_count,fps FROM videos ORDER BY path"):
+            if not size:
+                continue
+            count = min(size, per_recording)
+            ordinals = {int((j+.5)*size/count) for j in range(count)}
+            source = VIDEOS / name
+            if not source.is_file():
+                continue
+            pictures = ((i,t,im) for i,(t,im) in enumerate(frames(source, probe(source), fps, max_video_side=4096))
+                        if i in ordinals)
+            for ordinal,stamp,image in pictures:
+                yield name, stamp, image, name in development
+                if ordinal == max(ordinals):
+                    break
 
 
 class BlipMatcher:
