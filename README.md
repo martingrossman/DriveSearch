@@ -165,7 +165,7 @@ HF_HOME="$PWD/.tools/huggingface" .venv/bin/python -m drivesearch compare-scenes
 .venv/bin/python -m drivesearch compare-scenes --query "oncoming headlights glowing in fog"
 ```
 
-The first command downloads pinned experimental weights into `data/experiments/`. Later runs work offline. The experiment samples up to four frames per indexed Parquet and available indexed demo recording. Set `--samples-per-recording` to change that number. View the ranked thumbnails at [Compare scene search models](http://127.0.0.1:8768/review/scene-comparison), also linked under **Annotation report & backup**. The report is replaced on each successful run.
+The first command downloads pinned experimental weights into `data/experiments/`. Later runs work offline. The experiment uses the active index and its original footage, whether you selected a library directory or one recording. It samples up to four frames per indexed recording with an available, unchanged source file. Set `--samples-per-recording` to change that number. View the ranked thumbnails at [Compare scene search models](http://127.0.0.1:8768/review/scene-comparison), also linked under **Annotation report & backup**. The report is replaced on each successful run.
 
 For scored comparisons, pass `--judgments path/to/decisions.json`. The shape is `{"recording.parquet":{"2500085":{"exact query text":true}}}`, keyed by relative recording path and timestamp in microseconds. Include a boolean for every evaluation frame and query. Repeat `--development-recording PATH` for clips from drives used during development to exclude them from rankings. The report shows the number of available positives and the number retrieved in the top ten. Zero available positives means that query cannot measure retrieval of a positive example. These experiment judgments are separate from manual object-box annotations.
 
@@ -195,7 +195,7 @@ Search **Oncoming headlights** or **Taillights** to find tracked pairs. Yellow c
 
 Try **Clear**, **Sunny**, **Foggy**, **Snow**, **Rain**, or a description such as **A pedestrian crossing the street**. Click a result to play the video from its highest-scoring frame. Each result shows both the representative timestamp and the range of adjacent matching frames. The score is a cosine similarity on a −1 to 1 scale.
 
-To index your own footage, copy it into `data/videos/` and click **Manage index → Index videos**. Subfolders work. The sampling rate can be set from 0.1 to 10 FPS. The default is 1 FPS. Unchanged videos are skipped. A new timestamp, file size, model revision, or sampling rate triggers reindexing. Removing a source removes its index entry during the next indexing run. A failed replacement retains the previous index entry until a successful reindex.
+To index your own footage, copy it into `data/videos/` and click **Manage index → Index footage**. Subfolders work. **Index source** shows the current directory or selected recording. The sampling rate can be set from 0.1 to 10 FPS. The default is 1 FPS. Unchanged videos are skipped. A new timestamp, file size, model revision, or sampling rate triggers reindexing. Removing a source removes its index entry during the next indexing run. A failed replacement retains the previous index entry until a successful reindex.
 
 ```bash
 .venv/bin/python -m drivesearch index --fps 1

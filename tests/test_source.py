@@ -1,11 +1,14 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from fastapi.testclient import TestClient
 
 from drivesearch.config import select_source, selected_source
 from drivesearch.indexer import discover
 from drivesearch.store import Store
+from drivesearch.web import create_app
 
 
 class SourceTest(unittest.TestCase):
@@ -52,3 +55,33 @@ class SourceTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "inside"):
                 select_source(outside, data)
             self.assertIsNone(selected_source(data))
+
+    def test_browser_status_describes_active_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary).resolve()
+            data = project / "data"
+            videos = data / "videos"
+            camera = data / "prq" / "camera.parquet"
+            camera.parent.mkdir(parents=True)
+            camera.touch()
+
+            with (patch("drivesearch.store.DATA", data),
+                  patch("drivesearch.store.VIDEOS", videos),
+                  patch("drivesearch.store.INDEX", data / "index"),
+                  patch("drivesearch.store.selected_source", lambda: selected_source(data))):
+                cases = [
+                    (None, project, "data/videos/", None),
+                    (camera.parent, project, "data/prq/", None),
+                    (camera, project, "data/prq/camera.parquet", "prq/camera.parquet"),
+                    (None, project / "different-project", videos.as_posix() + "/", None),
+                ]
+                for selection, root, label, source_file in cases:
+                    with self.subTest(label=label), patch("drivesearch.web.ROOT", root):
+                        select_source(selection, data)
+                        with TestClient(create_app(Store(), Mock(device="cpu")), base_url="http://127.0.0.1") as client:
+                            response = client.get("/api/status")
+                            response.raise_for_status()
+                            status = response.json()
+                            self.assertEqual(status["index_source"], label)
+                            self.assertEqual(status["source_file"], source_file)
+                            self.assertTrue(status["review_collection"])

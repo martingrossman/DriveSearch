@@ -270,17 +270,30 @@ def verify_recording(store, row, verifier, batch_size, update):
     evidence = []
     count = row["frame_count"]
     batch_size = min(8, batch_size)
-    for start in range(0, count, batch_size):
-        with store.connect() as db:
-            pictures = db.execute("SELECT ordinal,jpeg FROM review_images WHERE video_id=? AND ordinal>=? AND ordinal<? "
-                                  "ORDER BY ordinal", (video, start, min(count, start+batch_size))).fetchall()
-        ordinals = list(range(start, min(count, start+batch_size)))
-        if [p[0] for p in pictures] != ordinals:
-            raise ValueError("Missing original review JPEG for detection verification.")
-        images = [Image.open(BytesIO(p[1])).convert("RGB") for p in pictures]
+    
+    from .media import frames, probe
+    path = store.videos / row["path"]
+    media = probe(path)
+    
+    images = []
+    ordinals = []
+    ordinal = 0
+    for stamp, image in frames(path, media, row["fps"]):
+        images.append(image)
+        ordinals.append(ordinal)
+        ordinal += 1
+        if len(images) == batch_size:
+            results = verifier.batch(images, [original[i] for i in ordinals])
+            collect_evidence(results, ordinals, evidence)
+            update(ordinals[-1]+1, count)
+            images.clear()
+            ordinals.clear()
+            
+    if images:
         results = verifier.batch(images, [original[i] for i in ordinals])
         collect_evidence(results, ordinals, evidence)
         update(ordinals[-1]+1, count)
+
     accepted = finalize_boxes(evidence, timestamps, taillights)
     with store.lock("assets"), store.connect() as db:
         db.execute("BEGIN IMMEDIATE")

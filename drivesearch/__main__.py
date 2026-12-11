@@ -227,7 +227,6 @@ def main():
     choice = source.add_mutually_exclusive_group()
     choice.add_argument("file", nargs="?", type=Path, help="Index only this media file inside the data directory.")
     choice.add_argument("--videos", action="store_true", help="Switch back to the data/videos library.")
-    choice.add_argument("--prq", action="store_true", help="Review all camera Parquets under data/prq in a separate index.")
     index = commands.add_parser("index")
     index.add_argument("--fps", type=float)
     index.add_argument("--batch-size", type=int, default=24)
@@ -240,7 +239,7 @@ def main():
     bench.add_argument("--reindex", action="store_true")
     bench.add_argument("--fps", type=float, default=DEFAULT_FPS)
     bench.add_argument("--detector-mode", choices=["single", "fog"], help="Detector to use with --reindex.")
-    comparison = commands.add_parser("compare-detector", help="Compare experimental crop classifications with saved Parquet box reviews.")
+    comparison = commands.add_parser("compare-detector", help="Compare experimental crop classifications with saved box reviews.")
     comparison.add_argument("--development-recording", action="append", default=[], metavar="PATH",
                             help="Report this recording separately from other recordings. Repeat for adjacent clips from the same drive.")
     comparison.add_argument("--include-pending", action="store_true", help="Also preview suggestions for unreviewed boxes.")
@@ -268,10 +267,6 @@ def main():
             if args.file.suffix.lower() not in EXTENSIONS:
                 parser.error(f"Unsupported source file extension: {args.file.suffix}")
             select_source(args.file)
-        elif args.prq:
-            if not (DATA / "prq").is_dir():
-                parser.error("The data/prq folder does not exist.")
-            select_source(DATA / "prq")
         elif args.videos:
             select_source(None)
         print(selected_source() or VIDEOS)
@@ -305,7 +300,7 @@ def main():
     if args.action == "index":
         if not 1 <= args.batch_size <= 96:
             parser.error("--batch-size must be between 1 and 96.")
-        fps = args.fps if args.fps is not None else (2.0 if store.review else DEFAULT_FPS)
+        fps = args.fps if args.fps is not None else DEFAULT_FPS
         outcome = index_library(store, encoder, fps, args.batch_size, args.force, progress_reporter(),
                                 detector_mode=args.detector_mode)
         print(json.dumps(outcome, indent=2))
@@ -316,10 +311,10 @@ def main():
 
     if args.iterations < 2:
         parser.error("--iterations must be at least 2.")
-    destination = (store.root if store.single_file or store.review else DATA) / "benchmark.json"
+    destination = (store.root if store.single_file else DATA) / "benchmark.json"
     if args.reindex:
         with tempfile.TemporaryDirectory(prefix="benchmark-index-", dir=DATA) as temporary:
-            scratch = Store(temporary, store.videos, single_file=store.single_file, review=store.review)
+            scratch = Store(temporary, store.videos, single_file=store.single_file)
             mode = args.detector_mode or store.read_progress().get("detector_mode", "single")
             result = index_library(scratch, encoder, args.fps, batch_size=24,
                                    announce=progress_reporter(), detector_mode=mode)

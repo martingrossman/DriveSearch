@@ -393,8 +393,8 @@ function renderProgress(progress) {
 
 async function refreshStatus() {
   try {
-    const {stats, progress, device, model, default_fps: fps, source_file: sourceFile, review_collection: review,
-      supports_fog_detector: supportsFog, supports_headlights: headlights,
+    const {stats, progress, device, model, default_fps: fps, index_source: indexSource, source_file: sourceFile,
+      review_collection: review, supports_fog_detector: supportsFog, supports_headlights: headlights,
       supports_taillights: taillights} = await request("/api/status");
     supportsHeadlights = Boolean(headlights);
     $("headlight-example").hidden = !supportsHeadlights;
@@ -402,7 +402,7 @@ async function refreshStatus() {
     $("light-types").textContent = taillights ? "headlights and taillights" : "headlights";
     updateLikelyOption();
     $("review-link").hidden = !review;
-    $("index-source").textContent = review ? "data/prq/" : sourceFile || "data/videos/";
+    $("index-source").textContent = indexSource;
     $("runtime").dataset.ready = "yes";
     $("runtime-text").textContent = "Local · " + device.toUpperCase();
     $("runtime").title = model;

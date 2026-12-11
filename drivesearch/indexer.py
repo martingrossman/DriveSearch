@@ -24,7 +24,7 @@ def validate_fps(fps):
 
 
 def discover(store):
-    if store.review and not store.videos.is_dir():
+    if not store.videos.is_dir():
         raise ValueError(f"The camera folder is missing: {store.videos}")
     if store.single_file is not None:
         path = store.single_file
@@ -32,10 +32,9 @@ def discover(store):
             raise ValueError(f"The selected source is missing or moved: {path}")
         return {path.relative_to(store.videos).as_posix(): path}
     paths = {}
-    extensions = {".parquet"} if store.review else EXTENSIONS
     for path in store.videos.rglob("*"):
         relative = path.relative_to(store.videos)
-        if path.suffix.lower() not in extensions or any(part.startswith(".") for part in relative.parts):
+        if path.suffix.lower() not in EXTENSIONS or any(part.startswith(".") for part in relative.parts):
             continue
         if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(store.videos):
             paths[relative.as_posix()] = path
@@ -43,7 +42,7 @@ def discover(store):
 
 
 def index_video(store, encoder, path, key, fps, batch_size, signature, update, detector=None, previous_shard=None,
-                review_text=None, verifier=None):
+                verifier=None):
     shard = uuid4().hex
     target = store.shards / shard
     target.mkdir()
@@ -72,14 +71,16 @@ def index_video(store, encoder, path, key, fps, batch_size, signature, update, d
             images.clear()
 
         mode = detector.mode if detector else "single"
+        is_parquet = path.suffix.lower() == ".parquet"
         for stamp, image in frames(path, media, fps, max_video_side=1280 if mode == "fog" else 384):
-            thumb = target / f"{len(timestamps)}.jpg"
-            preview = image
-            if max(image.size) > 384:
-                preview = image.copy()
-                preview.thumbnail((384, 384))
-            preview.save(thumb, "JPEG", quality=78)
-            thumbnail_size += thumb.stat().st_size
+            if not is_parquet:
+                thumb = target / f"{len(timestamps)}.jpg"
+                preview = image
+                if max(image.size) > 384:
+                    preview = image.copy()
+                    preview.thumbnail((384, 384))
+                preview.save(thumb, "JPEG", quality=78)
+                thumbnail_size += thumb.stat().st_size
             timestamps.append(stamp)
             images.append(image)
             if len(images) == batch_size:
@@ -118,17 +119,12 @@ def index_video(store, encoder, path, key, fps, batch_size, signature, update, d
         current = path.stat()
         if (current.st_size, current.st_mtime_ns) != signature:
             raise RuntimeError("The video changed during indexing. Run indexing again.")
-        review_scores = None
-        if store.review:
-            from .review import scene_scores
-            review_scores = scene_scores(vectors, review_text)
-            update(len(timestamps), media.duration, media.duration, "Saving camera JPEGs and model results")
         store.publish({
             "path": key, "size": current.st_size, "modified": current.st_mtime_ns, "fps": fps,
             "model": MODEL_KEY, "duration": max(media.duration, timestamps[-1] / 1e6),
             "shard": shard, "frame_count": len(timestamps), "vector_bytes": embedding.stat().st_size,
             "thumbnail_bytes": thumbnail_size, "proxy_bytes": proxy_bytes,
-        }, timestamps, detections, headlights, review_scores, evidence)
+        }, timestamps, detections, headlights, box_evidence=evidence)
         return len(timestamps)
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
@@ -139,7 +135,7 @@ def index_library(store, encoder, fps, batch_size, force=False, announce=None, d
     validate_fps(fps)
     with store.lock("index", blocking=False):
         if detector_mode is None:
-            detector_mode = detector.mode if detector else store.read_progress().get("detector_mode", "fog" if store.review else "single")
+            detector_mode = detector.mode if detector else store.read_progress().get("detector_mode", "single")
         if detector_mode not in DETECTOR_MODES or (detector and detector.mode != detector_mode):
             raise ValueError(f"Invalid detector mode: {detector_mode}")
         if detector is None:
@@ -164,8 +160,7 @@ def index_library(store, encoder, fps, batch_size, force=False, announce=None, d
             store.prune(removed)
             emit(total=len(paths), removed=len(removed))
 
-            review_text = None
-            verifier = RoadVerifier(encoder, detector) if store.review and detector_mode == "fog" else None
+            verifier = RoadVerifier(encoder, detector) if detector_mode == "fog" else None
 
             def weak_boxes(row):
                 def report(done, count):
@@ -203,8 +198,7 @@ def index_library(store, encoder, fps, batch_size, force=False, announce=None, d
                                     if not store.source(previous):
                                         raise RuntimeError("The camera source changed during lamp tracking.")
                                     store.save_headlights(db, previous["id"], previous["shard"], pairs)
-                                    if store.review:
-                                        db.execute("DELETE FROM weak_vehicle_runs WHERE video_id=?", (previous["id"],))
+                                    db.execute("DELETE FROM weak_vehicle_runs WHERE video_id=?", (previous["id"],))
                                 progress["headlights_updated"] += 1
                             verified = verify_boxes(previous)
                             candidates = verifier is not None and weak_boxes(previous)
@@ -221,13 +215,10 @@ def index_library(store, encoder, fps, batch_size, force=False, announce=None, d
 
                 emit(file=key, file_frames=0, file_fraction=0, stage="Decoding video")
                 try:
-                    if store.review and review_text is None:
-                        from .review import encode_prompts
-                        review_text = encode_prompts(encoder)
                     count = index_video(
                         store, encoder, path, key, fps, batch_size, signature, update,
                         detector=detector, previous_shard=previous["shard"] if same_source else None,
-                        review_text=review_text, verifier=verifier,
+                        verifier=verifier,
                     )
                     if verifier is not None:
                         weak_boxes(store.rows()[key])

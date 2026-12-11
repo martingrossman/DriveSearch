@@ -32,7 +32,7 @@ function isBoxQueue() {
 function updateLabels() {
   const model = $("model").value;
   const previous = $("label").value;
-  const choices = {all: [], yolo: options.objects, candidates: ["car","truck"], siglip: Object.keys(options.prompts), tracks: options.track_labels || [], lamps: ["headlight", "taillight"]};
+  const choices = {all: [], yolo: options.objects, candidates: ["car","truck"], tracks: options.track_labels || [], lamps: ["headlight", "taillight"]};
   $("label-filter").hidden = model === "all";
   $("track-source-filter").hidden = model !== "tracks";
   $("support-filter").hidden = model !== "candidates";
@@ -41,8 +41,8 @@ function updateLabels() {
   if (focusedTrack) $("track-focus").firstElementChild.textContent = "Following track #" + focusedTrack.id;
   $("confidence-filter").hidden = model !== "yolo";
   $("status-filter").hidden = !isBoxQueue() || !options.classes;
-  $("label-caption").textContent = model === "siglip" ? "Rank by prompt" : isBoxQueue() ? "Predicted class" : "Label";
-  $("label").replaceChildren(new Option(model === "siglip" ? "All prompts" : "All labels", ""));
+  $("label-caption").textContent = isBoxQueue() ? "Predicted class" : "Label";
+  $("label").replaceChildren(new Option("All labels", ""));
   for (const value of choices[model]) $("label").add(new Option(value, value));
   if (choices[model].includes(previous)) $("label").value = previous;
 }
@@ -58,13 +58,8 @@ function summary(frame) {
   if (model === "candidates") return frame.boxes.map(b => (b.corrected_label || b.label) + " · " + (b.support || "no supporting evidence")).join(" / ");
   if (model === "tracks") return (frame.tracks || []).map(trackName).join(" · ");
   if (model === "lamps") return frame.lights.map(lamp => lamp.kind + " pair").join(" · ");
-  if (model === "siglip") {
-    const score = frame.scores.find(s => s.label === $("label").value) || frame.scores[0];
-    return score ? "SigLIP · " + score.label + " " + score.cosine.toFixed(3) : "";
-  }
   if (model === "yolo") return names.join(" · ") || "All boxes marked false positive";
-  const top = frame.scores[0]?.label;
-  return (names.join(" · ") || "No YOLO boxes") + (top ? "  /  SigLIP: " + top : "");
+  return (names.join(" · ") || "No YOLO boxes");
 }
 function card(frame, index) {
   const button = el("button", "frame");

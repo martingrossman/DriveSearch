@@ -7,7 +7,6 @@ from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image
 
-from drivesearch.review import PROMPTS as SCENE_PROMPTS
 from drivesearch.road_verification import (CONE_PROMPTS, VERSION, PROMPTS, RoadVerifier, additional_vehicles,
                                           finalize_boxes, object_region, project, verify_recording)
 from drivesearch.store import Store
@@ -84,12 +83,12 @@ class RoadVerificationTest(unittest.TestCase):
             inputs.mkdir()
             path = inputs/"road.parquet"
             camera(path, "red")
-            store = Store(Path(tmp)/"index", inputs, review=True)
+            store = Store(Path(tmp)/"index", inputs)
             row = dict(path=path.name, size=path.stat().st_size, modified=path.stat().st_mtime_ns,
                        fps=2., model="model", duration=1., shard="shard", frame_count=2, vector_bytes=0,
                        thumbnail_bytes=0, proxy_bytes=0)
             raw = (0, "pedestrian", .3428, .1, .2, .3, .4)
-            store.publish(row, [0,575000], [raw], [], np.zeros((2,len(SCENE_PROMPTS))))
+            store.publish(row, [0,575000], [raw], headlights=[])
             row = store.rows()[path.name]
             verifier = Mock()
             car = hit("car", .2222, [.4,.4,.55,.55])

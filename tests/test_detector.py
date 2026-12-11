@@ -1,15 +1,17 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import imageio_ffmpeg
 import numpy as np
 from PIL import Image
 
 from drivesearch.config import DIM
 from drivesearch.detector import Detector, combine_detections
 from drivesearch.indexer import index_library
-from drivesearch.media import Media
+from drivesearch.media import frames
 from drivesearch.store import Store
 
 
@@ -44,14 +46,18 @@ class DetectorTest(unittest.TestCase):
     def test_legacy_single_pass_index_upgrades_then_skips_and_can_switch_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "index", Path(tmp) / "videos")
-            (store.videos / "drive.mp4").touch()
+            subprocess.run(
+                [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                 "-i", "color=black:s=64x48:r=1", "-frames:v", "1", "-c:v", "libx264",
+                 "-pix_fmt", "yuv420p", str(store.videos / "drive.mp4")],
+                check=True,
+            )
             encoder = Mock(device="cpu")
             encoder.images.return_value = np.ones((1, DIM), dtype=np.float32)
-            image = Image.new("RGB", (64, 48))
-            with (patch("drivesearch.indexer.probe", return_value=Media(1, 0, True)),
-                  patch("drivesearch.indexer.frames", return_value=[(0, image)]) as frames,
+            with (patch("drivesearch.indexer.frames", wraps=frames) as sample,
                   patch("drivesearch.indexer.tracked_pairs", return_value=[]),
-                  patch.object(Detector, "detect_batch", return_value=[[]])):
+                  patch.object(Detector, "_load"),
+                  patch.object(Detector, "_predict", side_effect=lambda images, size, conf: [[] for _ in images])):
                 def index(mode=None):
                     return index_library(store, encoder, 10, 8, detector_mode=mode)
 
@@ -60,7 +66,7 @@ class DetectorTest(unittest.TestCase):
                 (store.shards / shard / "detector-mode").unlink()
                 self.assertEqual(index()["skipped"], 1)
                 self.assertEqual(index("fog")["indexed"], 1)
-                self.assertEqual(frames.call_args.kwargs["max_video_side"], 1280)
+                self.assertEqual(sample.call_args.kwargs["max_video_side"], 1280)
                 self.assertEqual(index()["skipped"], 1)
                 self.assertEqual(index("single")["indexed"], 1)
-                self.assertEqual(frames.call_args.kwargs["max_video_side"], 384)
+                self.assertEqual(sample.call_args.kwargs["max_video_side"], 384)

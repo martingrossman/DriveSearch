@@ -1,7 +1,6 @@
 """Offline comparison of open-text rankings on the same unenhanced driving images."""
 import base64
 import os
-import sqlite3
 import tempfile
 import time
 from contextlib import closing
@@ -9,12 +8,12 @@ from html import escape
 from io import BytesIO
 
 import torch
-from PIL import Image
 
-from .config import DATA, INDEX, MODEL_DIR, VIDEOS
+from .config import DATA, MODEL_DIR
 from .encoder import Encoder
 from .media import frames, probe
 from .search import cosine
+from .store import Store
 
 CANDIDATE = "google/siglip2-base-patch16-naflex"
 REVISION = "b53b807d3a2d5e2b3911292f2d69e5341cdc064c"
@@ -22,38 +21,30 @@ DIRECTORY = DATA / "experiments" / "naflex-model"
 BLIP_MODEL = "Salesforce/blip-itm-base-coco"
 BLIP_REVISION = "bed8ad38cb2d04a5a4bdf2d071b3c3c0a4aa724c"
 BLIP_DIR = DATA / "experiments" / "blip-model"
-REPORT = "scene-comparison.html"
 QUERIES = ("sun", "a road lit by direct sunlight", "oncoming headlights glowing in fog",
            "vehicles driving through heavy rain and tire spray", "snow on the road or the roadside")
 
 
-def samples(per_recording, development):
-    """Select evenly spaced sample ordinals and share each original image across models."""
-    for root in (INDEX / "prq-review", INDEX):
-        path = root / "metadata.sqlite3"
-        if not path.is_file():
-            continue
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            db.execute("BEGIN")
-            for video, name, size, fps in db.execute("SELECT id,path,frame_count,fps FROM videos ORDER BY path"):
-                if not size:
-                    continue
-                count = min(size, per_recording)
-                ordinals = {int((j+.5)*size/count) for j in range(count)}
-                if root == INDEX:
-                    source = VIDEOS / name
-                    if not name.startswith("demo/") or not source.is_file():
-                        continue
-                    pictures = ((i,t,im) for i,(t,im) in enumerate(frames(source, probe(source), fps, max_video_side=4096))
-                                if i in ordinals)
-                else:
-                    rows = db.execute("SELECT ordinal,timestamp_us,jpeg FROM review_images JOIN frames USING(video_id,ordinal) "
-                                      "WHERE video_id=? AND ordinal IN (" + ",".join("?" for _ in ordinals) +
-                                      ") ORDER BY ordinal", (video,*sorted(ordinals)))
-                    pictures = ((i,t,Image.open(BytesIO(blob)).convert("RGB")) for i,t,blob in rows)
-                for ordinal,stamp,image in pictures:
-                    yield name, stamp, image, name in development
-                    if ordinal == max(ordinals):
+def samples(store, per_recording, development):
+    """Select evenly spaced samples from the active index and their original footage."""
+    with store.connect() as db:
+        db.execute("BEGIN")
+        for row in db.execute("SELECT * FROM videos ORDER BY path"):
+            frame_count = row["frame_count"]
+            if not frame_count:
+                continue
+            source = store.source(row)
+            if source is None:
+                continue
+            count = min(frame_count, per_recording)
+            ordinals = {int((j + .5) * frame_count / count) for j in range(count)}
+            last = max(ordinals)
+            name = row["path"]
+            with closing(frames(source, probe(source), row["fps"], max_video_side=4096)) as pictures:
+                for ordinal, (stamp, image) in enumerate(pictures):
+                    if ordinal in ordinals:
+                        yield name, stamp, image, name in development
+                    if ordinal == last:
                         break
 
 
@@ -92,12 +83,13 @@ def compare(device, queries, per_recording, development, download=False, judgmen
                           allow_patterns=["*.json", "vocab.txt", "pytorch_model.bin"])
     if not (DIRECTORY / "model.safetensors").is_file() or not (BLIP_DIR / "pytorch_model.bin").is_file():
         raise ValueError("Fetch the experimental model weights once with compare-scenes --download.")
+    store = Store()
     models = [Encoder(device, MODEL_DIR), Encoder(device, DIRECTORY)]
     prompts = [model.text_batch(queries) for model in models]
     blip = BlipMatcher(models[0].device, queries)
     rows = []
     times = [0., 0., 0.]
-    for name,stamp,image,dev in samples(per_recording, development):
+    for name,stamp,image,dev in samples(store, per_recording, development):
         scores = []
         for j, model in enumerate(models):
             started = time.perf_counter()
@@ -157,7 +149,8 @@ def compare(device, queries, per_recording, development, download=False, judgmen
         html.append("</main>")
     html.append("<p>Mean image encoding and scoring time per frame, one frame per batch: " +
                 ", ".join(f"{n} {1000*t/len(rows):.0f} ms" for n,t in zip(names,times)) + ".</p>")
-    destination = DATA / "experiments" / REPORT
+    destination = store.scene_comparison_report
+    destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=destination.parent, delete=False, encoding="utf-8") as file:
         file.write("".join(html))
     os.replace(file.name, destination)

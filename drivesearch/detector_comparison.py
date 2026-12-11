@@ -1,21 +1,22 @@
-"""Compare a candidate box classifier with the indexed predictions without writing to either database."""
+"""Compare a candidate box classifier against indexed predictions and saved human decisions."""
 from __future__ import annotations
 
 import base64
 import os
-import sqlite3
 import tempfile
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
 from html import escape
 from io import BytesIO
+from itertools import batched, groupby
 from urllib.parse import urlencode
 
 from PIL import Image, ImageDraw
 
 from .box_classifier import PROMPTS, BoxClassifier, crop_window
-from .config import COMPARISON_REPORT, DATA, INDEX
+from .media import frames, probe
+from .store import Store
 
 
 def truth(row):
@@ -59,29 +60,60 @@ def thumbnail(image, box):
     return base64.b64encode(stream.getvalue()).decode("ascii")
 
 
-def evaluate(db, classifier, development, include_pending):
-    known = {row[0] for row in db.execute("SELECT path FROM videos")}
-    missing = development - known
+def prediction_frames(path, fps, predictions):
+    """Match ordered box records to the same samples used by indexing."""
+    with closing(frames(path, probe(path), fps)) as sampled:
+        source = enumerate(sampled)
+        for ordinal, records in groupby(predictions, key=lambda row: row["ordinal"]):
+            for index, (stamp, image) in source:
+                if index == ordinal:
+                    break
+            else:
+                raise ValueError(f"{path.name} no longer contains indexed sample {ordinal}. Reindex it first.")
+            for record in records:
+                if stamp != record["timestamp_us"]:
+                    raise ValueError(f"Indexed timestamp changed for {path.name} at sample {ordinal}. Reindex it first.")
+                yield record, image
+
+
+def evaluate(store, db, classifier, development, include_pending):
+    videos = {row["id"]: row for row in db.execute("SELECT * FROM videos")}
+    missing = development - {row["path"] for row in videos.values()}
     if missing:
         raise ValueError(f"Unknown development recording(s): {', '.join(sorted(missing))}")
+
     rows = []
+    query = """SELECT video_id, ordinal, shard, path, timestamp_us, label, confidence,
+                      x1, y1, x2, y2, status, corrected_label
+               FROM review_predictions
+               WHERE label=? AND (? OR status!='pending')
+               ORDER BY video_id, ordinal, x1, y1"""
     for label in PROMPTS:
-        query = """SELECT p.video_id,p.ordinal,p.shard,p.path,p.timestamp_us,p.label,p.confidence,p.x1,p.y1,p.x2,p.y2,p.status,p.corrected_label,i.jpeg
-                   FROM review_predictions p JOIN review_images i USING(video_id,ordinal)
-                   WHERE p.label=? AND (? OR p.status!='pending') ORDER BY p.path,p.timestamp_us,p.x1,p.y1"""
-        cursor = db.execute(query, (label, include_pending))
-        while batch := cursor.fetchmany(8):
-            images = [Image.open(BytesIO(row["jpeg"])).convert("RGB") for row in batch]
-            boxes = [tuple(row[k] for k in ("x1","y1","x2","y2")) for row in batch]
-            candidates = classifier.classify(label, images, boxes)
-            for record, candidate, image, box in zip(batch, candidates, images, boxes, strict=True):
-                row = {k: record[k] for k in ("path","timestamp_us","label","confidence","status","corrected_label")}
-                row["split"] = ("Development" if row["path"] in development else "Other recordings") if development else "Reviewed"
-                params = {"video": record["video_id"], "sample": record["ordinal"] + 1, "shard": record["shard"],
-                          "prediction": label, "coords": ",".join(map(str, box))}
-                row["review_url"] = "/review?" + urlencode(params)
-                row.update(candidate=candidate, thumbnail=thumbnail(image, box))
-                rows.append(row)
+        predictions = db.execute(query, (label, include_pending))
+        for video_id, records in groupby(predictions, key=lambda row: row["video_id"]):
+            video = videos[video_id]
+            path = store.source(video)
+            if path is None:
+                raise FileNotFoundError(f"Indexed source is missing or changed: {video['path']}. Reindex it first.")
+            with closing(prediction_frames(path, video["fps"], records)) as samples:
+                for batch in batched(samples, 8):
+                    batch_records, images = zip(*batch)
+                    boxes = [tuple(record[k] for k in ("x1", "y1", "x2", "y2")) for record in batch_records]
+                    candidates = classifier.classify(label, images, boxes)
+                    for record, candidate, image, box in zip(batch_records, candidates, images, boxes, strict=True):
+                        row = {k: record[k] for k in ("path", "timestamp_us", "label", "confidence",
+                                                      "status", "corrected_label")}
+                        if not development:
+                            row["split"] = "Reviewed"
+                        elif row["path"] in development:
+                            row["split"] = "Development"
+                        else:
+                            row["split"] = "Other recordings"
+                        params = {"video": record["video_id"], "sample": record["ordinal"] + 1,
+                                  "shard": record["shard"], "prediction": label, "coords": ",".join(map(str, box))}
+                        row.update(candidate=candidate, thumbnail=thumbnail(image, box),
+                                   review_url="/review?" + urlencode(params))
+                        rows.append(row)
     return rows
 
 
@@ -137,17 +169,14 @@ Headlights, taillights and “car lights” count as vehicle lamps. Pending boxe
 def compare(device, development, include_pending):
     from .encoder import Encoder
 
-    path = INDEX / "prq-review" / "metadata.sqlite3"
-    if not path.is_file():
-        raise FileNotFoundError(f"Index the Parquet review collection first. Missing {path}")
+    store = Store()
     encoder = Encoder(device)
     classifier = BoxClassifier(encoder)
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        db.row_factory = sqlite3.Row
+    with store.connect() as db:
         db.execute("BEGIN")
-        rows = evaluate(db, classifier, development, include_pending)
+        rows = evaluate(store, db, classifier, development, include_pending)
     counts = summarize(rows)
-    destination = DATA / COMPARISON_REPORT
+    destination = store.comparison_report
     write_report(destination, rows, counts, encoder.device, development)
     for (split, label), m in sorted(counts.items()):
         print(f"{split} | {label} | {m['baseline']} → {m['candidate']} of {m['reviewed']} | {m['fixed']} fixed, {m['lost']} lost")

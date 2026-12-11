@@ -66,7 +66,7 @@ else:
         except OSError:
             pass
 
-from .config import DATA, INDEX, VIDEOS, selected_source
+from .config import COMPARISON_REPORT, DATA, INDEX, SCENE_COMPARISON_REPORT, VIDEOS, selected_source
 from .encounters import encounter_frames
 
 SCHEMA = """
@@ -134,16 +134,13 @@ CREATE TABLE IF NOT EXISTS vehicle_encounters (
 
 
 class Store:
-    def __init__(self, root=None, videos=None, *, single_file=None, review=False):
+    def __init__(self, root=None, videos=None, *, single_file=None):
         if root is None and videos is None and single_file is None:
             selection = selected_source()
-            if selection == DATA / "prq" or review:
-                review = True
-                videos = DATA / "prq"
-                root = INDEX / "prq-review"
+            if selection and selection.is_dir():
+                videos = selection
             else:
                 single_file = selection
-        self.review = review
         self.single_file = Path(single_file).resolve() if single_file is not None else None
         self.videos = Path(videos or (DATA if self.single_file else VIDEOS)).resolve()
         if root is None:
@@ -156,11 +153,14 @@ class Store:
         self.shards = self.root / "shards"
         self.database = self.root / "metadata.sqlite3"
         self.progress = self.root / "progress.json"
-        if review:
-            self.annotations = self.videos.parent / "annotations" / (self.videos.name + ".sqlite3")
+        
+        self.annotations = self.videos.parent / "annotations" / (self.videos.name + ".sqlite3")
+        report_root = self.videos if self.single_file else self.videos.parent
+        self.comparison_report = report_root / COMPARISON_REPORT
+        self.scene_comparison_report = report_root / SCENE_COMPARISON_REPORT
+        
         self.shards.mkdir(parents=True, exist_ok=True)
-        if not review:
-            self.videos.mkdir(parents=True, exist_ok=True)
+        self.videos.mkdir(parents=True, exist_ok=True)
         with self.lock("assets"):
             with self.connect() as db:
                 db.execute("PRAGMA journal_mode = WAL")
@@ -168,13 +168,13 @@ class Store:
                 if cols and "x1" not in cols:
                     db.execute("DROP TABLE detections")
                 db.executescript(SCHEMA)
-                if self.review:
-                    from .review import SCHEMA as REVIEW_SCHEMA
-                    from . import annotations, object_tracks, weak_vehicles
-                    annotations.initialize(db, self.annotations)
-                    db.commit()
-                    db.executescript(REVIEW_SCHEMA + object_tracks.SCHEMA + weak_vehicles.SCHEMA)
-                    object_tracks.backfill(db)
+                
+                from .review import SCHEMA as REVIEW_SCHEMA
+                from . import annotations, object_tracks, weak_vehicles
+                annotations.initialize(db, self.annotations)
+                db.commit()
+                db.executescript(REVIEW_SCHEMA + object_tracks.SCHEMA + weak_vehicles.SCHEMA)
+                object_tracks.backfill(db)
 
     @contextmanager
     def connect(self):
@@ -210,7 +210,7 @@ class Store:
             return None
         has_detections = db.execute("SELECT 1 FROM detections WHERE video_id = ? LIMIT 1", (video_id,)).fetchone()
         if not has_detections:
-            return set() if self.review else None
+            return set()
         placeholders = ", ".join("?" for _ in labels)
         cursor = db.execute(
             f"SELECT ordinal FROM detections "
@@ -316,7 +316,7 @@ class Store:
         return [{"start_us": r["start_us"], "end_us": r["end_us"], "kind": r["kind"],
                  "points": [r["lx"], r["ly"], r["rx"], r["ry"]]} for r in rows]
 
-    def publish(self, row, timestamps, detections=None, headlights=None, review_scores=None, box_evidence=None):
+    def publish(self, row, timestamps, detections=None, headlights=None, *, box_evidence=None):
         keys = tuple(row)
         columns = ", ".join(keys)
         parameters = ", ".join("?" for _ in keys)
@@ -344,16 +344,13 @@ class Store:
                          for ordinal, label, conf, x1, y1, x2, y2 in detections),
                     )
                 self.save_headlights(db, video_id, row["shard"], headlights)
-                if self.review:
-                    from . import object_tracks
-                    from .review import publish_evidence
-                    object_tracks.rebuild(db, video_id)
-                    publish_evidence(db, video_id, self.videos / row["path"], row, timestamps, review_scores)
-                    if box_evidence is None:
-                        db.execute("DELETE FROM review_verification WHERE video_id=?", (video_id,))
-                    else:
-                        from .road_verification import save_verification
-                        save_verification(db, video_id, row["shard"], box_evidence)
+                from . import object_tracks
+                object_tracks.rebuild(db, video_id)
+                if box_evidence is None:
+                    db.execute("DELETE FROM review_verification WHERE video_id=?", (video_id,))
+                else:
+                    from .road_verification import save_verification
+                    save_verification(db, video_id, row["shard"], box_evidence)
             if previous:
                 shutil.rmtree(self.shards / previous["shard"], ignore_errors=True)
 

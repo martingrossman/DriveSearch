@@ -21,7 +21,7 @@ from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
-from .config import COMPARISON_REPORT, DEFAULT_FPS, MAX_FPS, MIN_FPS, MODEL, STATIC
+from .config import DEFAULT_FPS, MAX_FPS, MIN_FPS, MODEL, ROOT, STATIC
 from .encoder import Encoder
 from .indexer import index_library
 from .search import search
@@ -60,14 +60,30 @@ class MediaResponse(Response):
             response = Response(status_code=404)
             if row:
                 folder = self.store.shards / self.shard
+                source_path = self.store.source(row)
                 if self.frame is not None:
-                    path = folder / f"{self.frame}.jpg"
-                    mime = "image/jpeg"
+                    if source_path and source_path.suffix.lower() == ".parquet":
+                        with self.store.connect() as db:
+                            stamp = db.execute("SELECT timestamp_us FROM frames WHERE video_id=? AND ordinal=?", (self.video_id, self.frame)).fetchone()
+                        if stamp:
+                            from .camera_parquet import _records
+                            payload = None
+                            for s, p in _records(source_path, include_images=True):
+                                if s == stamp[0]:
+                                    payload = p
+                                    break
+                                if s > stamp[0]:
+                                    break
+                            if payload is not None:
+                                response = Response(content=payload.as_buffer().to_pybytes(), media_type="image/jpeg")
+                    else:
+                        path = folder / f"{self.frame}.jpg"
+                        if path.is_file():
+                            response = FileResponse(path, media_type="image/jpeg")
                 else:
-                    path = folder / "playback.mp4" if row["proxy_bytes"] else self.store.source(row)
-                    mime = "video/mp4"
-                if path and path.is_file():
-                    response = FileResponse(path, media_type=mime)
+                    path = folder / "playback.mp4" if row["proxy_bytes"] else source_path
+                    if path and path.is_file():
+                        response = FileResponse(path, media_type="video/mp4")
             await response(scope, receive, send)
         finally:
             lock.__exit__(None, None, None)
@@ -108,10 +124,7 @@ def create_app(store=None, encoder=None):
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
     def review_store(request):
-        store = request.app.state.store
-        if not store.review:
-            raise HTTPException(409, "Select the Parquet review collection and restart DriveSearch.")
-        return store
+        return request.app.state.store
 
     @app.get("/review")
     def review_page(request: Request):
@@ -120,7 +133,7 @@ def create_app(store=None, encoder=None):
 
     @app.get("/review/scene-comparison")
     def scene_comparison(request: Request):
-        report = review_store(request).videos.parent / "experiments" / "scene-comparison.html"
+        report = review_store(request).scene_comparison_report
         if not report.is_file():
             raise HTTPException(404, "Run compare-scenes to generate the scene comparison.")
         return FileResponse(report, media_type="text/html", headers={"Cache-Control": "no-store",
@@ -128,7 +141,7 @@ def create_app(store=None, encoder=None):
 
     @app.get("/review/comparison")
     def detector_comparison(request: Request):
-        report = review_store(request).videos.parent / COMPARISON_REPORT
+        report = review_store(request).comparison_report
         if not report.is_file():
             raise HTTPException(404, "Run the compare-detector command to generate a report.")
         return FileResponse(report, media_type="text/html", headers={
@@ -187,24 +200,22 @@ def create_app(store=None, encoder=None):
 
     @app.get("/media/{video_id}/{shard}/picture/{ordinal}")
     def review_picture(request: Request, video_id: int, shard: str, ordinal: int):
-        with review_store(request).connect() as db:
-            row = db.execute("""
-                SELECT i.jpeg FROM review_images i JOIN videos v ON v.id=i.video_id
-                WHERE v.id=? AND v.shard=? AND i.ordinal=?
-            """, (video_id, shard, ordinal)).fetchone()
-        if not row:
-            raise HTTPException(404, "This indexed picture is unavailable.")
-        return Response(row[0], media_type="image/jpeg", headers={"Cache-Control":"private, max-age=86400, immutable"})
+        return MediaResponse(request.app.state.store, video_id, shard, ordinal)
 
     @app.get("/api/status")
     def status(request: Request):
         state = request.app.state
         store = state.store
+        source = store.single_file or store.videos
+        if source.is_relative_to(ROOT):
+            source = source.relative_to(ROOT)
+        source_name = source.as_posix()
         return {
             "stats": store.stats(), "progress": store.read_progress(),
+            "index_source": source_name if store.single_file else source_name.rstrip("/") + "/",
             "source_file": store.single_file.relative_to(store.videos).as_posix() if store.single_file else None,
-            "device": state.encoder.device, "model": MODEL, "default_fps": 2 if store.review else DEFAULT_FPS,
-            "review_collection": store.review,
+            "device": state.encoder.device, "model": MODEL, "default_fps": DEFAULT_FPS,
+            "review_collection": True,
             "supports_fog_detector": True,
             "supports_headlights": True,
             "supports_taillights": True,
@@ -234,7 +245,7 @@ def create_app(store=None, encoder=None):
                 raise HTTPException(409, "Indexing is already running.")
             def run():
                 try:
-                    fps = options.fps if options.fps is not None else (2 if state.store.review else DEFAULT_FPS)
+                    fps = options.fps if options.fps is not None else DEFAULT_FPS
                     index_library(state.store, state.encoder, fps, batch_size=24,
                                   force=options.force, detector_mode=options.detector_mode)
                 except BlockingIOError:
